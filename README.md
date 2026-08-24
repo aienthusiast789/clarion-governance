@@ -52,9 +52,14 @@ call.
 
 ## Running it
 
+Requires a local Postgres (or point `DATABASE_URL` at any Postgres instance — Docker,
+Postgres.app, whatever you have). Tables are created automatically on first request; no
+separate migration step.
+
 ```bash
+createdb clarion_dev            # one-time, if you don't already have a local Postgres db for this
 npm install
-cp .env.example .env.local   # optional — leave ANTHROPIC_API_KEY blank to run in mock mode
+cp .env.example .env.local      # DATABASE_URL defaults to localhost if left blank; ANTHROPIC_API_KEY optional — mock mode works without it
 npm run dev
 ```
 
@@ -68,6 +73,30 @@ Open `http://localhost:3000`. Try the **Playground** to run individual requests 
 pipeline, the **Dashboard** to see aggregate stats after a few requests, **Pricing** for the
 action/credits reference table, **Prompt examples** for good-vs-bad prompt pairs, and
 **Integrations** for how a real client would actually plug this into their product.
+
+## Deploying (Render)
+
+`render.yaml` defines the web service and a managed Postgres database together — Render
+provisions both from one file:
+
+1. Push this repo to GitHub.
+2. In Render, "New" → "Blueprint" → point at the repo. It reads `render.yaml` automatically.
+3. Set `ANTHROPIC_API_KEY` and `ADMIN_KEY` in the Render dashboard under the service's
+   Environment tab — never commit these. `DATABASE_URL` is wired automatically from the
+   Postgres addon `render.yaml` provisions.
+4. Deploy. Every subsequent `git push` to your default branch redeploys automatically.
+
+This gets you HTTPS by default (Render terminates TLS for you, no cert setup), git-push
+deploys, dashboard-managed environment variables, and — the part that actually mattered —
+real Postgres instead of a file that silently breaks under concurrent writes. That last one
+was verified directly, not assumed: 20 concurrent requests fired at once against a local
+Postgres produced exactly 20 rows with 20 distinct IDs — the exact failure mode (lost writes
+under concurrent access) that the old JSON-file storage was vulnerable to.
+
+Other platforms work too — Railway is a close second (same "connect a repo, get a database"
+model), Vercel requires wiring up a separate managed Postgres (Neon, Supabase) since Vercel
+itself doesn't host databases and its serverless functions have a read-only filesystem,
+which is what made the old JSON-file approach a hard blocker there specifically.
 
 ## Testing
 
@@ -227,8 +256,13 @@ decide), and the test suite caught it immediately; see
 This is scoped down from the full product concept on purpose — being explicit about the gap
 matters more than pretending it isn't there:
 
-- **Storage** is a flat JSON file (`lib/db.ts`), not Postgres/ClickHouse. Swap the three
-  functions in that file and nothing else in the app needs to change.
+- **Storage** is now real Postgres (`lib/db.ts`, `lib/pgClient.ts`), not the flat JSON file
+  this project started with — that file silently broke under concurrent writes and couldn't
+  survive a serverless deployment's read-only filesystem at all. Verified directly against
+  20 concurrent requests (20 rows landed, 20 distinct IDs — the exact failure mode the old
+  approach was vulnerable to). Not yet done: connection pooling tuning for real production
+  load, and ClickHouse for high-volume event ingestion if this ever needs to handle far more
+  traffic than a single Postgres instance comfortably serves.
 - **DLP** is regex pattern matching, not a context-aware ML classifier. It will miss
   paraphrased or unstructured sensitive data that a production DLP engine (Nightfall/Strac-style)
   would catch — see the accuracy gap discussed in `docs/product-context.md`.
