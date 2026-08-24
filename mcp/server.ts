@@ -1,0 +1,139 @@
+import fs from "fs";
+import path from "path";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { checkClarity } from "../lib/clarity";
+import { optimizePrompt } from "../lib/optimizer";
+import { routeRequest } from "../lib/router";
+import { scanForSensitiveData, FLAG_LABELS } from "../lib/dlp";
+import { calculateCost, MODEL_CONFIG } from "../lib/pricing";
+import { addEvent } from "../lib/db";
+import { PipelineEvent, ModelTier } from "../lib/types";
+import { randomUUID } from "crypto";
+
+/**
+ * MCP integration path — for agents built on MCP-native tools (Claude
+ * Desktop, Claude Code, Cursor, etc.) rather than a custom HTTP client.
+ * Instead of the agent calling a web API, the agent's own orchestration
+ * layer calls these tools directly, same governance logic as the
+ * /api/check + /api/report HTTP routes (Pattern B), just exposed over
+ * stdio instead of HTTP.
+ *
+ * Load env vars from .env.local manually since this runs standalone,
+ * outside the Next.js dev server.
+ */
+function loadEnvLocal(): void {
+  const envPath = path.join(process.cwd(), ".env.local");
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, "utf-8").split("\n")) {
+    const match = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
+    if (match && !process.env[match[1]]) process.env[match[1]] = match[2];
+  }
+}
+loadEnvLocal();
+
+const server = new McpServer({ name: "agent-governance", version: "0.1.0" });
+
+server.tool(
+  "check_clarity",
+  "Check whether a user request is too ambiguous to act on safely. Returns whether to ask a clarifying question before proceeding, and what to ask.",
+  { prompt: z.string().describe("The user's raw request") },
+  async ({ prompt }) => {
+    const result = await checkClarity(prompt);
+    return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+  }
+);
+
+server.tool(
+  "route_model",
+  "Decide which model tier (haiku/sonnet/opus) is appropriate for a request, based on its complexity. Returns the tier, model ID, and reasoning.",
+  { prompt: z.string().describe("The request to route (ideally already clarified/optimized)") },
+  async ({ prompt }) => {
+    const { optimized } = optimizePrompt(prompt);
+    const decision = routeRequest(optimized);
+    return {
+      content: [
+        { type: "text", text: JSON.stringify({ ...decision, optimizedPrompt: optimized }, null, 2) },
+      ],
+    };
+  }
+);
+
+server.tool(
+  "scan_sensitive_data",
+  "Scan text for sensitive data — emails, phone numbers, SSNs, credit card numbers, API keys, AWS keys. Use on both prompts and model responses.",
+  {
+    text: z.string().describe("Text to scan"),
+    location: z.enum(["prompt", "response"]).describe("Whether this text is the input prompt or the model's response"),
+  },
+  async ({ text, location }) => {
+    const flags = scanForSensitiveData(text, location);
+    const summary = flags.length === 0
+      ? "No sensitive data detected."
+      : flags.map((f) => `${FLAG_LABELS[f.category]} x${f.count} (${f.location})`).join(", ");
+    return { content: [{ type: "text", text: JSON.stringify({ flags, summary }, null, 2) }] };
+  }
+);
+
+server.tool(
+  "log_usage",
+  "Log a completed request to the governance dashboard — records tokens, cost, and DLP flags after the agent has already made its own model call.",
+  {
+    agentId: z.string().describe("Identifier for the calling agent"),
+    tier: z.enum(["haiku", "sonnet", "opus"]).describe("Which model tier was actually used"),
+    prompt: z.string(),
+    response: z.string(),
+    inputTokens: z.number(),
+    outputTokens: z.number(),
+  },
+  async ({ agentId, tier, prompt, response, inputTokens, outputTokens }) => {
+    const costUsd = calculateCost(tier as ModelTier, inputTokens, outputTokens);
+    const flags = [
+      ...scanForSensitiveData(prompt, "prompt"),
+      ...scanForSensitiveData(response, "response"),
+    ];
+    const event: PipelineEvent = {
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      clientId: "mcp-local",
+      agentId,
+      source: "mcp",
+      originalPrompt: prompt,
+      optimizedPrompt: prompt,
+      clarity: { ambiguous: false, reason: "Resolved by calling agent via MCP" },
+      router: {
+        tier: tier as ModelTier,
+        model: MODEL_CONFIG[tier as ModelTier].model,
+        reason: "MCP-reported",
+        score: 0,
+        effort: "medium",
+        effortReason: "Not determined by this service — the calling agent made the call itself via MCP",
+      },
+      response,
+      inputTokens,
+      outputTokens,
+      costUsd,
+      flags,
+      actionFlags: [],
+      mocked: false,
+      latencyMs: 0,
+    };
+    await addEvent(event);
+    return {
+      content: [
+        { type: "text", text: `Logged. Cost: $${costUsd.toFixed(6)}. Flags: ${flags.length}. View at /dashboard.` },
+      ],
+    };
+  }
+);
+
+async function main() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+main().catch((err) => {
+  console.error("MCP server failed to start:", err);
+  process.exit(1);
+});

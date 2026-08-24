@@ -1,0 +1,283 @@
+"use client";
+
+import { useState } from "react";
+import { PipelineEvent } from "@/lib/types";
+import { PipelineTrace } from "@/components/PipelineTrace";
+
+const EXAMPLES = [
+  { label: "Rewrite email (cheap)", prompt: "Rewrite this email to sound more professional: hey can u get me that report by friday thx" },
+  { label: "Debug code (complex)", prompt: "Debug this Python function \u2014 it's raising a KeyError intermittently and I can't reproduce it locally:\n\n```python\ndef get_user(users, id):\n    return users[id]['name']\n```\nWalk through the likely root cause and propose a fix." },
+  { label: "Contains PII (flagged)", prompt: "Summarize this support ticket: customer John Smith, email john.smith@example.com, phone 415-555-0182, says his last invoice was wrong." },
+  { label: "Too vague (clarifying Q)", prompt: "fix it" },
+];
+
+const KNOWLEDGE_BASE_EXAMPLE = `Company support policy reference. Use this to answer customer support questions consistently.
+
+Refund policy: Customers may request a full refund within 30 days of purchase for any reason. Refunds after 30 days but within 90 days are issued as store credit only, not cash or original payment method. No refunds after 90 days except for defective products, which are covered by warranty regardless of purchase date. Digital products (software licenses, downloadable content) are non-refundable once the license key has been activated, but are refundable before activation within the standard 30-day window. Partial refunds may be issued for bundle purchases where only some items are being returned, calculated proportionally based on each item's listed individual price, not the bundle discount rate.
+
+Shipping policy: Standard shipping takes 5-7 business days within the continental US, 10-14 days for Alaska/Hawaii, and 14-21 days for international orders. Expedited shipping (2-3 business days) is available for an additional fee, calculated at checkout based on package weight and destination. Orders placed after 2pm EST ship the following business day. We do not ship on weekends or federal holidays. Lost packages are eligible for reshipment or refund after the carrier's official investigation window closes, typically 10 business days from the last tracking update for domestic orders and 21 days for international.
+
+Warranty policy: All hardware products carry a 1-year manufacturer warranty covering defects in materials and workmanship. This does not cover damage from misuse, accidents, unauthorized modifications, or normal wear and tear. Extended warranty (2 additional years) can be purchased separately within 30 days of the original purchase. Warranty claims require proof of purchase and a description of the defect; approved claims are resolved via repair, replacement, or refund at the company's discretion. Repairs typically take 10-15 business days once the item is received at the service center; replacements ship within 2 business days of approval.
+
+Escalation policy: Standard support tickets should be resolved within 2 business days. Tickets involving safety concerns, potential fraud, or legal threats must be escalated immediately to a supervisor, regardless of ticket volume or time of day. Tickets from customers on a retention/at-risk list (flagged in the CRM) should be prioritized and handled with additional flexibility on policy exceptions, subject to supervisor approval for exceptions beyond $50 in value. Repeat contacts on the same issue (3+ tickets) should be escalated even without an explicit request, since repeated contact is itself a signal that standard resolution isn't working.
+
+Account and billing policy: Subscription cancellations take effect at the end of the current billing period; we do not prorate refunds for partial months. Customers can pause a subscription for up to 3 months once per year instead of cancelling, retaining their account settings and history. Duplicate charges reported by a customer should be verified against the payment processor's transaction log before crediting, but if confirmed, credit within 1 business day without requiring the customer to provide additional proof. Failed payment retries occur automatically 3 times over 7 days before a subscription is suspended; suspended accounts have a 30-day grace period before data is archived.
+
+Tone guidelines: Always acknowledge the customer's frustration before explaining policy. Never say 'that is our policy' as a standalone response — always pair policy explanations with either a solution or a clear next step. Avoid corporate jargon; write the way a helpful, direct colleague would explain something. When a policy genuinely can't accommodate what the customer wants, be direct about that rather than vague — customers trust clear no's more than evasive maybes, and clarity reduces follow-up tickets.
+
+Data and privacy policy: Customer data requests (access, deletion, correction) under privacy regulations must be fulfilled within 30 days of a verified request. Verification requires matching the request to the account email plus one additional identifier (order number or billing zip code). Deletion requests are irreversible after a 7-day grace period during which the customer can cancel the request; support should always mention this grace period when confirming a deletion request was received.`;
+
+const KB_PROMPTS = [
+  "A customer wants a refund for a software license they activated 45 days ago. What do I tell them?",
+  "A customer's package has been stuck in transit for 12 business days domestically. Are they eligible for a reshipment yet?",
+  "A customer on our at-risk list is asking for a $75 exception to policy. What's the process?",
+];
+
+export default function Playground() {
+  const [prompt, setPrompt] = useState("");
+  const [agentId, setAgentId] = useState("demo-agent");
+  const [referenceContent, setReferenceContent] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<PipelineEvent | null>(null);
+  const [clarifyQuestion, setClarifyQuestion] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [spawnBlocked, setSpawnBlocked] = useState<{ reason: string } | null>(null);
+  const [spawnLog, setSpawnLog] = useState<{ depth: number; cost: number; blocked: boolean; reason?: string }[]>([]);
+  const [spawning, setSpawning] = useState(false);
+
+  const referenceTokenEstimate = Math.ceil(referenceContent.length / 4);
+
+  async function submit(skipClarity = false) {
+    if (!prompt.trim()) return;
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    if (!skipClarity) setClarifyQuestion(null);
+
+    try {
+      const res = await fetch("/api/process", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          agentId,
+          source: "custom_agent",
+          skipClarity,
+          referenceContent: referenceContent.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+
+      if (data.status === "clarification_needed") {
+        setClarifyQuestion(data.clarity.question);
+        setSpawnBlocked(null);
+      } else if (data.status === "spawn_blocked") {
+        setSpawnBlocked({ reason: data.subagent.blockReason });
+        setClarifyQuestion(null);
+      } else if (data.status === "completed") {
+        setResult(data.event);
+        setClarifyQuestion(null);
+        setSpawnBlocked(null);
+        setSpawnLog([]);
+      } else {
+        setError(data.error || "Unexpected response");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Request failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function simulateSpawns() {
+    if (!result) return;
+    setSpawning(true);
+    setSpawnLog([]);
+    let parentId = result.id;
+    const log: { depth: number; cost: number; blocked: boolean; reason?: string }[] = [];
+
+    for (let i = 0; i < 6; i++) {
+      const res = await fetch("/api/process", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: `Subagent task #${i + 1}: investigate one part of the wider task independently.`,
+          agentId,
+          source: "custom_agent",
+          parentRequestId: parentId,
+        }),
+      });
+      const data = await res.json();
+
+      if (data.status === "spawn_blocked") {
+        log.push({ depth: data.subagent.depth, cost: data.subagent.treeSpendSoFarUsd, blocked: true, reason: data.subagent.blockReason });
+        setSpawnLog([...log]);
+        break;
+      }
+      if (data.status === "completed") {
+        log.push({ depth: data.event.subagent.depth, cost: data.event.subagent.treeSpendSoFarUsd, blocked: false });
+        setSpawnLog([...log]);
+        parentId = data.event.id;
+      } else {
+        break;
+      }
+    }
+    setSpawning(false);
+  }
+
+  return (
+    <div className="max-w-6xl mx-auto px-6 py-10 grid grid-cols-[380px_1fr] gap-8">
+      <div>
+        <h1 className="text-ink text-lg font-medium mb-1">Playground</h1>
+        <p className="text-ink-dim text-sm mb-6">
+          Send a request as if it came from an agent, and watch it move through the pipeline.
+        </p>
+
+        <label className="block text-xs font-mono text-ink-faint uppercase tracking-widest mb-1.5">
+          Agent ID
+        </label>
+        <input
+          value={agentId}
+          onChange={(e) => setAgentId(e.target.value)}
+          className="w-full bg-surface border border-line-strong rounded px-3 py-2 text-sm text-ink mb-4 focus:outline-none focus:border-signal"
+        />
+
+        <label className="block text-xs font-mono text-ink-faint uppercase tracking-widest mb-1.5">
+          Request
+        </label>
+        <textarea
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          rows={5}
+          placeholder="What should the agent do?"
+          className="w-full bg-surface border border-line-strong rounded px-3 py-2 text-sm text-ink mb-3 focus:outline-none focus:border-signal resize-none font-mono"
+        />
+
+        <div className="flex items-center justify-between mb-1.5">
+          <label className="block text-xs font-mono text-ink-faint uppercase tracking-widest">
+            Reference content (optional \u2014 cached if large enough)
+          </label>
+          <button
+            onClick={() => setReferenceContent(KNOWLEDGE_BASE_EXAMPLE)}
+            className="text-[11px] text-signal hover:underline font-mono"
+          >
+            load example KB
+          </button>
+        </div>
+        <textarea
+          value={referenceContent}
+          onChange={(e) => setReferenceContent(e.target.value)}
+          rows={4}
+          placeholder="Paste a knowledge base, policy doc, or few-shot examples here \u2014 reused across many requests, cached if \u2265 1,024 tokens"
+          className="w-full bg-surface border border-line-strong rounded px-3 py-2 text-xs text-ink mb-1 focus:outline-none focus:border-signal resize-none font-mono"
+        />
+        <p className="text-[11px] text-ink-faint font-mono mb-4">
+          ~{referenceTokenEstimate} tokens {referenceContent && (referenceTokenEstimate >= 1024 ? "\u2014 eligible for caching" : "\u2014 below 1,024 minimum, won't cache")}
+        </p>
+
+        <button
+          onClick={() => submit(false)}
+          disabled={loading || !prompt.trim()}
+          className="w-full bg-signal hover:bg-signal-dim disabled:opacity-40 disabled:cursor-not-allowed text-[#1A1305] text-sm font-medium rounded px-4 py-2.5 transition-colors mb-6"
+        >
+          {loading ? "Running pipeline\u2026" : "Send request"}
+        </button>
+
+        <p className="text-xs font-mono text-ink-faint uppercase tracking-widest mb-2">Try an example</p>
+        <div className="flex flex-col gap-1.5 mb-4">
+          {EXAMPLES.map((ex) => (
+            <button
+              key={ex.label}
+              onClick={() => { setPrompt(ex.prompt); setReferenceContent(""); }}
+              className="text-left text-xs text-ink-dim hover:text-ink border border-line hover:border-line-strong rounded px-3 py-2 transition-colors"
+            >
+              {ex.label}
+            </button>
+          ))}
+        </div>
+
+        <p className="text-xs font-mono text-ink-faint uppercase tracking-widest mb-2">
+          Try with the example KB loaded
+        </p>
+        <div className="flex flex-col gap-1.5">
+          {KB_PROMPTS.map((p) => (
+            <button
+              key={p}
+              onClick={() => { setPrompt(p); setReferenceContent(KNOWLEDGE_BASE_EXAMPLE); }}
+              className="text-left text-xs text-ink-dim hover:text-ink border border-line hover:border-line-strong rounded px-3 py-2 transition-colors"
+            >
+              {p}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        {error && (
+          <div className="border border-risk/30 bg-risk/10 rounded-lg p-4 text-risk text-sm mb-4">{error}</div>
+        )}
+
+        {clarifyQuestion && (
+          <div className="border border-warn/30 bg-warn/10 rounded-lg p-4">
+            <p className="text-warn text-sm font-medium mb-1">Clarification needed \u2014 no tokens spent yet</p>
+            <p className="text-ink-dim text-sm mb-3">{clarifyQuestion}</p>
+            <button
+              onClick={() => submit(true)}
+              className="text-xs font-mono border border-warn/40 text-warn rounded px-3 py-1.5 hover:bg-warn/10 transition-colors"
+            >
+              Send anyway (skip clarity)
+            </button>
+          </div>
+        )}
+
+        {spawnBlocked && (
+          <div className="border border-risk/30 bg-risk/10 rounded-lg p-4 mb-4">
+            <p className="text-risk text-sm font-medium mb-1">Subagent spawn blocked</p>
+            <p className="text-ink-dim text-sm">{spawnBlocked.reason}</p>
+          </div>
+        )}
+
+        {result && <PipelineTrace event={result} />}
+
+        {result && (
+          <div className="border border-line rounded-lg bg-surface p-4 mt-4">
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-ink text-sm font-medium">Simulate subagent spawns</p>
+              <button
+                onClick={simulateSpawns}
+                disabled={spawning}
+                className="text-xs font-mono border border-line-strong text-ink-dim hover:text-ink rounded px-3 py-1.5 disabled:opacity-40"
+              >
+                {spawning ? "Spawning\u2026" : "Spawn 6 children from this result"}
+              </button>
+            </div>
+            <p className="text-ink-dim text-xs mb-2">
+              Each spawn is a real request with parentRequestId set to the previous one \u2014 depth, tree budget, and
+              concurrency are enforced for real, the same governance caps Claude Code uses (max depth 3, $2.00 tree
+              budget, 5 concurrent, by default here).
+            </p>
+            {spawnLog.length > 0 && (
+              <div className="space-y-1">
+                {spawnLog.map((s, i) => (
+                  <p key={i} className="text-xs font-mono">
+                    <span className={s.blocked ? "text-risk" : "text-safe"}>{s.blocked ? "BLOCKED" : "ok"}</span>{" "}
+                    <span className="text-ink-dim">
+                      depth {s.depth} \u00b7 tree spend ${s.cost.toFixed(4)}
+                      {s.reason ? ` \u2014 ${s.reason}` : ""}
+                    </span>
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!result && !clarifyQuestion && !error && (
+          <div className="border border-dashed border-line rounded-lg p-12 text-center">
+            <p className="text-ink-faint text-sm">Send a request to see the pipeline trace here.</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,165 @@
+import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "crypto";
+import { PipelineRequest, PipelineEvent, EffortLevel } from "@/lib/types";
+import { checkClarity } from "@/lib/clarity";
+import { optimizePrompt } from "@/lib/optimizer";
+import { routeRequest } from "@/lib/router";
+import { callClaude, callClaudeWithCaching } from "@/lib/claude";
+import { calculateCost, calculateCostWithCache } from "@/lib/pricing";
+import { scanForSensitiveData } from "@/lib/dlp";
+import { scanForDestructiveActions } from "@/lib/actionSafety";
+import { addEvent } from "@/lib/db";
+import { authenticate } from "@/lib/auth";
+import { resolveSubagentContext } from "@/lib/subagentGovernor";
+
+/** Only Sonnet/Opus tiers document effort support; Haiku doesn't, so never send it there. */
+function effortForTier(tier: string, effort: EffortLevel): EffortLevel | undefined {
+  return tier === "haiku" ? undefined : effort;
+}
+
+/**
+ * Pattern A — the gateway model. The client sends a raw prompt and this
+ * route does everything: subagent-tree governance, clarity, routing
+ * (model tier + effort level), the actual model call, cost, DLP, and
+ * destructive-action safety scanning.
+ *
+ * If `referenceContent` is provided, it's sent as a cacheable system block
+ * — cached only if it clears Anthropic's 1,024-token minimum
+ * (lib/cacheAdvisor.ts checks this for real). The prompt itself is always
+ * variable and is never cached.
+ *
+ * If `parentRequestId` is provided, this request is treated as a subagent
+ * spawn: depth, concurrency, and cumulative tree budget are checked against
+ * policy BEFORE any model call, mirroring Anthropic's own
+ * CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH / MAX_CONCURRENT_SUBAGENTS / max_budget_usd.
+ */
+export async function POST(req: NextRequest) {
+  const auth = await authenticate(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: 401 });
+  }
+
+  const start = Date.now();
+  const body = (await req.json()) as PipelineRequest;
+
+  if (!body.prompt || !body.prompt.trim()) {
+    return NextResponse.json({ error: "prompt is required" }, { status: 400 });
+  }
+
+  const agentId = body.agentId || "unnamed-agent";
+  const source = body.source || "custom_agent";
+
+  // Stage 0: subagent-tree governance — block BEFORE spending any tokens, same principle as the clarity check.
+  const subagentResolution = await resolveSubagentContext(body, auth.clientId!);
+  if (!subagentResolution.allowed) {
+    return NextResponse.json({
+      status: "spawn_blocked",
+      subagent: subagentResolution.info,
+    });
+  }
+
+  const promptFlags = scanForSensitiveData(body.prompt, "prompt");
+
+  const clarity = body.skipClarity
+    ? { ambiguous: false, reason: "Clarification already provided by caller" }
+    : await checkClarity(body.prompt);
+
+  if (clarity.ambiguous) {
+    return NextResponse.json({ status: "clarification_needed", clarity, flags: promptFlags });
+  }
+
+  let event: PipelineEvent;
+
+  if (body.referenceContent && body.referenceContent.trim()) {
+    // --- Cached reference content path ---
+    const referenceContent = body.referenceContent.trim();
+    const decision = routeRequest(body.prompt);
+    const userText = `<input>${body.prompt}</input>`;
+    const result = await callClaudeWithCaching(
+      decision.model,
+      referenceContent,
+      userText,
+      1024,
+      effortForTier(decision.tier, decision.effort)
+    );
+
+    const breakdown = result.cacheEligible
+      ? calculateCostWithCache(decision.tier, result.freshInputTokens, result.cacheWriteTokens, result.cacheReadTokens, result.outputTokens)
+      : { totalCost: calculateCost(decision.tier, result.freshInputTokens, result.outputTokens), savingsUsd: 0 };
+
+    const responseFlags = scanForSensitiveData(result.text, "response");
+    const actionFlags = scanForDestructiveActions(result.text, "response");
+
+    event = {
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      clientId: auth.clientId!,
+      agentId,
+      source,
+      originalPrompt: body.prompt,
+      optimizedPrompt: userText,
+      clarity,
+      router: decision,
+      response: result.text,
+      inputTokens: result.freshInputTokens + result.cacheWriteTokens + result.cacheReadTokens,
+      outputTokens: result.outputTokens,
+      costUsd: breakdown.totalCost,
+      flags: [...promptFlags, ...responseFlags],
+      actionFlags,
+      mocked: result.mocked,
+      latencyMs: Date.now() - start,
+      referenceContentPreview: referenceContent.length > 200 ? referenceContent.slice(0, 200) + "…" : referenceContent,
+      cache: {
+        freshInputTokens: result.freshInputTokens,
+        cacheWriteTokens: result.cacheWriteTokens,
+        cacheReadTokens: result.cacheReadTokens,
+        savingsUsd: breakdown.savingsUsd,
+        simulated: result.mocked,
+        eligible: result.cacheEligible,
+        eligibilityReason: result.cacheEligibilityReason,
+      },
+      subagent: subagentResolution.info,
+    };
+  } else {
+    // --- Plain optimizer path ---
+    const { optimized } = optimizePrompt(body.prompt);
+    const decision = routeRequest(optimized);
+    const systemPrompt =
+      "You are a helpful AI assistant completing a task on behalf of a user. Respond directly and completely.";
+    const result = await callClaude(
+      decision.model,
+      systemPrompt,
+      optimized,
+      1024,
+      effortForTier(decision.tier, decision.effort)
+    );
+    const costUsd = calculateCost(decision.tier, result.inputTokens, result.outputTokens);
+    const responseFlags = scanForSensitiveData(result.text, "response");
+    const actionFlags = scanForDestructiveActions(result.text, "response");
+
+    event = {
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      clientId: auth.clientId!,
+      agentId,
+      source,
+      originalPrompt: body.prompt,
+      optimizedPrompt: optimized,
+      clarity,
+      router: decision,
+      response: result.text,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      costUsd,
+      flags: [...promptFlags, ...responseFlags],
+      actionFlags,
+      mocked: result.mocked,
+      latencyMs: Date.now() - start,
+      subagent: subagentResolution.info,
+    };
+  }
+
+  await addEvent(event);
+
+  return NextResponse.json({ status: "completed", event });
+}

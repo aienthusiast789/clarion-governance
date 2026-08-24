@@ -1,0 +1,118 @@
+import { PipelineEvent } from "./types";
+import { getPool, ensureSchema } from "./pgClient";
+
+/**
+ * Real Postgres storage, replacing the flat JSON file this project started
+ * with — that file silently broke under concurrent writes (two requests
+ * writing the same file at once can lose one write entirely) and can't
+ * survive a serverless deployment's read-only filesystem at all. Same
+ * three functions as before, now async because real SQL queries are async
+ * — every call site was updated to await these (see the route handlers,
+ * lib/subagentGovernor.ts, the Copilot connector, and the MCP server).
+ */
+
+function rowToEvent(row: Record<string, unknown>): PipelineEvent {
+  return {
+    id: row.id as string,
+    timestamp: (row.timestamp as Date).toISOString(),
+    clientId: row.client_id as string,
+    agentId: row.agent_id as string,
+    source: row.source as PipelineEvent["source"],
+    originalPrompt: row.original_prompt as string,
+    optimizedPrompt: row.optimized_prompt as string,
+    clarity: row.clarity as PipelineEvent["clarity"],
+    router: row.router as PipelineEvent["router"],
+    response: row.response as string,
+    inputTokens: row.input_tokens as number,
+    outputTokens: row.output_tokens as number,
+    costUsd: row.cost_usd as number,
+    flags: row.flags as PipelineEvent["flags"],
+    actionFlags: row.action_flags as PipelineEvent["actionFlags"],
+    mocked: row.mocked as boolean,
+    latencyMs: row.latency_ms as number,
+    cache: (row.cache as PipelineEvent["cache"]) ?? undefined,
+    referenceContentPreview: (row.reference_content_preview as string) ?? undefined,
+    subagent: (row.subagent as PipelineEvent["subagent"]) ?? undefined,
+  };
+}
+
+export async function addEvent(event: PipelineEvent): Promise<void> {
+  await ensureSchema();
+  const pool = getPool();
+  await pool.query(
+    `INSERT INTO events (
+      id, timestamp, client_id, agent_id, source, original_prompt, optimized_prompt,
+      clarity, router, response, input_tokens, output_tokens, cost_usd,
+      flags, action_flags, mocked, latency_ms, cache, reference_content_preview, subagent
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+    [
+      event.id,
+      event.timestamp,
+      event.clientId,
+      event.agentId,
+      event.source,
+      event.originalPrompt,
+      event.optimizedPrompt,
+      JSON.stringify(event.clarity),
+      JSON.stringify(event.router),
+      event.response,
+      event.inputTokens,
+      event.outputTokens,
+      event.costUsd,
+      JSON.stringify(event.flags),
+      JSON.stringify(event.actionFlags),
+      event.mocked,
+      event.latencyMs,
+      event.cache ? JSON.stringify(event.cache) : null,
+      event.referenceContentPreview ?? null,
+      event.subagent ? JSON.stringify(event.subagent) : null,
+    ]
+  );
+}
+
+export async function getEvents(clientId?: string): Promise<PipelineEvent[]> {
+  await ensureSchema();
+  const pool = getPool();
+  const result = clientId
+    ? await pool.query("SELECT * FROM events WHERE client_id = $1 ORDER BY timestamp DESC LIMIT 500", [clientId])
+    : await pool.query("SELECT * FROM events ORDER BY timestamp DESC LIMIT 500");
+  return result.rows.map(rowToEvent);
+}
+
+export async function getStats(clientId?: string) {
+  const events = await getEvents(clientId);
+  const totalTokens = events.reduce((s, e) => s + e.inputTokens + e.outputTokens, 0);
+  const totalCost = events.reduce((s, e) => s + e.costUsd, 0);
+  const flaggedCount = events.filter((e) => e.flags.length > 0).length;
+  const actionFlaggedCount = events.filter((e) => (e.actionFlags?.length ?? 0) > 0).length;
+  const blockedSpawnCount = events.filter((e) => e.subagent?.blocked).length;
+  const clarityTriggered = events.filter((e) => e.clarity.ambiguous).length;
+
+  const byTier: Record<string, { count: number; cost: number }> = {};
+  for (const e of events) {
+    const tier = e.router.tier;
+    if (!byTier[tier]) byTier[tier] = { count: 0, cost: 0 };
+    byTier[tier].count += 1;
+    byTier[tier].cost += e.costUsd;
+  }
+
+  const byAgent: Record<string, { count: number; cost: number; flags: number }> = {};
+  for (const e of events) {
+    if (!byAgent[e.agentId]) byAgent[e.agentId] = { count: 0, cost: 0, flags: 0 };
+    byAgent[e.agentId].count += 1;
+    byAgent[e.agentId].cost += e.costUsd;
+    byAgent[e.agentId].flags += e.flags.length > 0 ? 1 : 0;
+  }
+
+  return {
+    totalRequests: events.length,
+    totalTokens,
+    totalCost,
+    flaggedCount,
+    actionFlaggedCount,
+    blockedSpawnCount,
+    clarityTriggered,
+    byTier,
+    byAgent,
+  };
+}

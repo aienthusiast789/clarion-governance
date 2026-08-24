@@ -1,0 +1,152 @@
+export type ModelTier = "haiku" | "sonnet" | "opus";
+
+/** Real Anthropic effort scale (low/medium/high/xhigh/max) — a second, often more impactful cost lever than model choice alone: https://platform.claude.com/docs/en/build-with-claude/effort */
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
+export type FlagCategory = "email" | "phone" | "ssn" | "credit_card" | "api_key" | "aws_key";
+
+export interface DlpFlag {
+  category: FlagCategory;
+  count: number;
+  location: "prompt" | "response";
+}
+
+export interface ClarityResult {
+  ambiguous: boolean;
+  question?: string;
+  reason?: string;
+}
+
+export interface RouterDecision {
+  tier: ModelTier;
+  model: string;
+  reason: string;
+  score: number;
+  /** Second cost lever, independent of model tier — see lib/router.ts for the mapping. */
+  effort: EffortLevel;
+  effortReason: string;
+}
+
+export type ActionCategory =
+  | "file_deletion"
+  | "force_push"
+  | "hard_reset"
+  | "database_drop"
+  | "database_delete_unscoped"
+  | "infra_destroy"
+  | "external_send";
+
+export interface ActionFlag {
+  category: ActionCategory;
+  matchedText: string;
+  location: "prompt" | "response";
+}
+
+export interface CacheInfo {
+  freshInputTokens: number;
+  cacheWriteTokens: number;
+  cacheReadTokens: number;
+  savingsUsd: number;
+  simulated: boolean;
+  eligible: boolean;
+  eligibilityReason: string;
+}
+
+/** Subagent spawn governance — mirrors Anthropic's own CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH / CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS / max_budget_usd (see docs/DOCUMENTATION.md). */
+export interface SubagentPolicy {
+  maxDepth: number;
+  maxConcurrent: number;
+  maxTreeBudgetUsd: number;
+}
+
+export interface SubagentInfo {
+  rootRequestId: string;
+  depth: number;
+  treeSpendSoFarUsd: number;
+  concurrentSiblingCount: number;
+  policy: SubagentPolicy;
+  blocked: boolean;
+  blockReason?: string;
+}
+
+export const DEFAULT_SUBAGENT_POLICY: SubagentPolicy = {
+  maxDepth: 3,
+  maxConcurrent: 5,
+  maxTreeBudgetUsd: 2.0,
+};
+
+export interface PipelineEvent {
+  id: string;
+  timestamp: string;
+  clientId: string;
+  agentId: string;
+  source: "custom_agent" | "mcp" | "copilot";
+  originalPrompt: string;
+  optimizedPrompt: string;
+  clarity: ClarityResult;
+  router: RouterDecision;
+  response: string;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  flags: DlpFlag[];
+  /** Destructive/irreversible-action flags — a separate concern from DLP (data leakage) even though the scan pattern is similar. */
+  actionFlags: ActionFlag[];
+  mocked: boolean;
+  latencyMs: number;
+  /** Present only when referenceContent was provided — see lib/claude.ts callClaudeWithCaching. */
+  cache?: CacheInfo;
+  /** Present only when referenceContent was provided — a preview so the trace can show what was (or wasn't) cached. */
+  referenceContentPreview?: string;
+  /** Present only when this request is part of a subagent tree (root or spawned child) — see lib/subagentGovernor.ts. */
+  subagent?: SubagentInfo;
+}
+
+export interface PipelineRequest {
+  agentId: string;
+  source: PipelineEvent["source"];
+  prompt: string;
+  /** If the caller already answered a prior clarifying question, skip asking again. */
+  skipClarity?: boolean;
+  /**
+   * Optional stable content to cache — a knowledge base, policy doc, taxonomy,
+   * or set of few-shot examples that will be reused across many requests.
+   * Sent as a cacheable system block if it clears Anthropic's 1,024-token
+   * minimum (see lib/cacheAdvisor.ts); otherwise sent uncached. The prompt
+   * itself is always the variable part and is never cached.
+   */
+  referenceContent?: string;
+  /** If this request is a subagent spawned by another request, its id — enables tree-wide depth/budget/concurrency enforcement. */
+  parentRequestId?: string;
+  /** Only meaningful on a root request (no parentRequestId) — sets the policy for the whole tree it spawns. Defaults to DEFAULT_SUBAGENT_POLICY. */
+  subagentPolicy?: Partial<SubagentPolicy>;
+}
+
+/** Pattern B, step 1: client asks "should I proceed, and with what model?" before calling the LLM themselves. */
+export interface PreflightRequest {
+  agentId: string;
+  prompt: string;
+  skipClarity?: boolean;
+}
+
+export interface PreflightDecision {
+  status: "proceed" | "clarification_needed";
+  clarity: ClarityResult;
+  optimizedPrompt?: string;
+  router?: RouterDecision;
+  promptFlags?: DlpFlag[];
+  /** Echoed back so the client includes it unchanged in their /api/report call, keeping the two calls linked. */
+  requestToken?: string;
+}
+
+/** Pattern B, step 2: client reports back what actually happened after making their own model call. */
+export interface ReportRequest {
+  requestToken: string;
+  agentId: string;
+  model: string;
+  tier: ModelTier;
+  prompt: string;
+  response: string;
+  inputTokens: number;
+  outputTokens: number;
+}

@@ -1,0 +1,30 @@
+{
+  "lastVerified": "2026-08-23",
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "note": "No official Anthropic pricing API exists — this file is refreshed out-of-band (manually, or via a scheduled Claude Cowork task) rather than fetched live by the running app. See docs/DOCUMENTATION.md for why.",
+  "cache": {
+    "write5mMultiplier": 1.25,
+    "readMultiplier": 0.1,
+    "note": "Multipliers apply to the base input rate. A 5-minute ephemeral cache write costs 1.25x normal input price; a cache read (hit) costs 0.1x — a 90% discount. Verify against the pricing source above, since cache pricing can change independently of base rates."
+  },
+  "rates": {
+    "haiku": {
+      "model": "claude-haiku-4-5-20251001",
+      "label": "Claude Haiku 4.5",
+      "inputPerM": 1.0,
+      "outputPerM": 5.0
+    },
+    "sonnet": {
+      "model": "claude-sonnet-5",
+      "label": "Claude Sonnet 5",
+      "inputPerM": 2.0,
+      "outputPerM": 10.0
+    },
+    "opus": {
+      "model": "claude-opus-4-8",
+      "label": "Claude Opus 4.8",
+      "inputPerM": 5.0,
+      "outputPerM": 25.0
+    }
+  }
+}

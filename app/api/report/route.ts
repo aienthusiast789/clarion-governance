@@ -1,0 +1,70 @@
+import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "crypto";
+import { ReportRequest, PipelineEvent } from "@/lib/types";
+import { calculateCost } from "@/lib/pricing";
+import { scanForSensitiveData } from "@/lib/dlp";
+import { scanForDestructiveActions } from "@/lib/actionSafety";
+import { addEvent } from "@/lib/db";
+import { authenticate } from "@/lib/auth";
+
+/**
+ * Pattern B, step 2 — the client made their own model call (using the
+ * router tier and optimized prompt from /api/check) and now reports back
+ * what actually happened: which model, how many tokens, and the response
+ * text. This is where cost gets calculated and the response gets DLP and
+ * action-safety scanned, and the event lands in the same dashboard as
+ * Pattern A events — the governance layer doesn't care which pattern
+ * produced the data.
+ */
+export async function POST(req: NextRequest) {
+  const auth = await authenticate(req);
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: 401 });
+  }
+
+  const body = (await req.json()) as ReportRequest;
+  if (!body.prompt || !body.response || !body.tier) {
+    return NextResponse.json({ error: "prompt, response, and tier are required" }, { status: 400 });
+  }
+  if (typeof body.inputTokens !== "number" || typeof body.outputTokens !== "number") {
+    return NextResponse.json(
+      { error: "inputTokens and outputTokens are required and must be numbers" },
+      { status: 400 }
+    );
+  }
+
+  const costUsd = calculateCost(body.tier, body.inputTokens, body.outputTokens);
+  const promptFlags = scanForSensitiveData(body.prompt, "prompt");
+  const responseFlags = scanForSensitiveData(body.response, "response");
+  const actionFlags = scanForDestructiveActions(body.response, "response");
+
+  const event: PipelineEvent = {
+    id: randomUUID(),
+    timestamp: new Date().toISOString(),
+    clientId: auth.clientId!,
+    agentId: body.agentId || "unnamed-agent",
+    source: "custom_agent",
+    originalPrompt: body.prompt,
+    optimizedPrompt: body.prompt,
+    clarity: { ambiguous: false, reason: "Resolved in prior /api/check call" },
+    router: {
+      tier: body.tier,
+      model: body.model,
+      reason: "Client-reported (Pattern B)",
+      score: 0,
+      effort: "medium",
+      effortReason: "Not determined by this service — client made the call themselves under Pattern B",
+    },
+    response: body.response,
+    inputTokens: body.inputTokens,
+    outputTokens: body.outputTokens,
+    costUsd,
+    flags: [...promptFlags, ...responseFlags],
+    actionFlags,
+    mocked: false,
+    latencyMs: 0,
+  };
+
+  await addEvent(event);
+  return NextResponse.json({ status: "logged", event });
+}

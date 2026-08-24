@@ -1,0 +1,279 @@
+# Agent Governance MVP
+
+A governance layer for AI agents: every request is checked for ambiguity, routed to the
+cheapest capable model, scanned for sensitive data, and logged with full token/cost
+attribution — before and after the model call.
+
+This is a scoped MVP built to demonstrate the architecture of a larger product concept
+(see `docs/product-context.md`), not a production system. It runs with zero configuration
+in a mocked mode, and switches to real Claude API calls the moment you add a key.
+
+**For the full feature list, architecture, and use cases, see [`docs/DOCUMENTATION.md`](./docs/DOCUMENTATION.md).**
+
+## Two deliverables, one relationship
+
+This repo is branded **Clarion** — the same name as `clarion-sales-demo.html`, a separate
+single-file marketing/pitch artifact. They're not two unrelated things: the HTML file is the
+*pitch*, this app is the *product*. Design tokens (`tailwind.config.ts`, `app/globals.css`)
+match the sales demo's navy/gold palette and Public Sans/Source Sans/JetBrains Mono type
+system on purpose, so clicking from the marketing page into a live console or dashboard
+feels like one coherent product, not two disconnected experiences. To present both together:
+run this app (`npm run dev`, defaults to `localhost:3000`), open the HTML file in a separate
+tab, and use its "View live dashboard" / "Open the live console" links, which point at the
+running app.
+
+## Pipeline
+
+```
+Ingest → Clarity check → Prompt optimizer → Model router → Model call → Token/cost + DLP scan → Log
+```
+
+1. **Clarity check** — a hybrid heuristic + LLM-judge stage. Obvious cases (too short, vague
+   pronoun references, or clearly specific requests) are resolved with free rule-based logic;
+   only genuinely borderline requests spend an API call on a Haiku-based judge. If a request
+   is ambiguous, the pipeline stops **before** any tokens are spent on the main model and
+   returns a clarifying question instead.
+2. **Prompt optimizer** — lightweight structural cleanup (whitespace, framing) applied for
+   free on every request. This is the "silent rewrite" half of what a fuller implementation
+   would do with a proper prompt-optimization loop.
+3. **Model router** — a transparent, rule-based complexity scorer that picks Haiku (cheap),
+   Sonnet (balanced), or Opus (complex) based on length, code signals, and keyword patterns.
+   Every decision logs its score and reasoning — no black box.
+4. **Model call** — real Anthropic API call if `ANTHROPIC_API_KEY` is set, otherwise a
+   deterministic mock so the app is fully demoable without one.
+5. **Token & cost tracking** — pulls real usage from the API response (or estimates it in
+   mock mode) and prices it against current per-model rates.
+6. **Sensitive data scan** — regex-based detection of emails, phone numbers, SSNs, credit
+   card numbers, and API/AWS keys, run on **both** the prompt and the model's response.
+
+Every event is logged to a local JSON store and surfaced on the dashboard: cost by model
+tier, requests by agent, flagged events, and how often the clarity stage prevented a wasted
+call.
+
+## Running it
+
+```bash
+npm install
+cp .env.example .env.local   # optional — leave ANTHROPIC_API_KEY blank to run in mock mode
+npm run dev
+```
+
+**Don't run `npm audit fix --force`.** The "high severity vulnerabilities" npm reports after
+install are routine noise present in nearly every Node project's dependency tree and don't
+affect this app. `--force` upgrades packages to newer major versions (including Next.js
+itself) that this codebase wasn't built or tested against, and can break the build — the CSS
+`@import` ordering rule is stricter on newer Next.js/Turbopack, for example.
+
+Open `http://localhost:3000`. Try the **Playground** to run individual requests through the
+pipeline, the **Dashboard** to see aggregate stats after a few requests, **Pricing** for the
+action/credits reference table, **Prompt examples** for good-vs-bad prompt pairs, and
+**Integrations** for how a real client would actually plug this into their product.
+
+## Testing
+
+```bash
+npm test        # runs the full suite once
+npm run test:watch   # re-runs on file changes
+```
+
+63 tests across 12 files (Vitest), all testing real code paths — no mocked-out business logic.
+Route handler tests import `POST` from the actual `app/api/*/route.ts` files and call them
+with constructed `NextRequest` objects directly, so the suite runs in ~3 seconds with zero
+server boot required — faster and far more reliable than testing through a running dev
+server (which this project's own build history shows can be flaky in CI-like environments).
+
+Coverage: pure-function unit tests for the router (tier + effort selection), DLP scanner,
+action-safety scanner, and cache-pricing math; full request/response integration tests for
+`/api/check` and `/api/report` (Pattern B); an end-to-end test chaining both calls the way a
+real client would; and an explicit regression test for a real bug found earlier in this
+project's history (`/api/report` silently accepting missing token counts) — verified to
+actually fail when that validation is removed, not just written to look like it would.
+
+Tests never touch real dev data — `EVENTS_DB_PATH` and `API_KEYS_DB_PATH` (see `lib/db.ts`,
+`lib/apiKeys.ts`) point both stores at scratch files during tests, reset before every test
+via `test/setup.ts`. The key-management suite includes a full round trip proving a
+*generated* key actually authenticates the *real* pipeline (not just the key-management API
+in isolation), and a test proving revocation blocks a key immediately, mid-session, with no
+restart.
+
+## Integration patterns
+
+Four ways to integrate, documented with working code on the **Integrations** page in-app:
+
+- **Pattern A — gateway** (`/api/process`): client sends a raw prompt, this service does
+  everything and returns the finished answer. Simplest integration, but the client's AI
+  traffic flows through this service.
+- **Pattern B — pre-flight check** (`/api/check` + `/api/report`): client keeps making their
+  own model calls with their own key. They ask `/api/check` first ("is this clear, which
+  model tier?"), then call the model themselves, then report back to `/api/report` for
+  logging. Their AI traffic never leaves their own infrastructure — the pattern
+  security-conscious enterprise clients actually want.
+- **MCP server** (`mcp/server.ts`, run with `npm run mcp`): for MCP-native agents (Claude
+  Desktop, Claude Code, Cursor). Exposes `check_clarity`, `route_model`,
+  `scan_sensitive_data`, and `log_usage` as tools called directly over stdio.
+- **Copilot connector** (`lib/connectors/copilotConnector.ts`, triggered via
+  `/api/connectors/copilot`): Microsoft controls Copilot's inference pipeline directly, so
+  this ingests interaction logs after the fact instead of intercepting live traffic. Runs on
+  mock data by default — see the file for what real Graph/Purview integration would require.
+
+## Prompt caching + cost calculator
+
+Rather than auto-structuring every prompt into fixed categories, caching is exposed as a
+simple, general-purpose primitive: an optional `referenceContent` field (a knowledge base,
+policy doc, taxonomy, or few-shot set reused across many requests) that gets cached if it's
+large enough, while the actual request is always sent uncached. This matches how caching is
+actually used in production — a stable reference block shared across many calls — without
+pretending every prompt fits one of a handful of hardcoded categories.
+
+**Cache eligibility is automatic, not a manual toggle.** Anthropic requires a stable block
+of at least 1,024 tokens before it will actually cache anything — `lib/cacheAdvisor.ts`
+checks this on every request that includes `referenceContent` and only sends
+`cache_control` when the block genuinely qualifies. Below that size, the request still runs
+normally but is correctly billed as plain input, not cache-discounted. The Playground
+includes a realistic ~1,100-token example knowledge base (a customer support policy
+reference) so you can see a real cache write happen, not just a theoretical one.
+
+Cache economics (`lib/pricing.ts`, `calculateCostWithCache`): a cache write costs 1.25x the
+normal input rate, a cache read (hit) costs 0.1x — a 90% discount — because Anthropic
+doesn't reprocess cached content. Mock mode can't observe real cache hits, so it reports the
+block as a would-be write and labels itself `simulated: true` rather than faking a hit —
+add `ANTHROPIC_API_KEY` to see real cache behavior on repeat calls within the 5-minute TTL.
+
+A **batch cache savings calculator** on the Pricing page (`components/CacheCalculator.tsx`,
+formulas in `lib/cacheAdvisor.ts`) lets you project cost with vs. without caching for any
+batch shape — verified against a third-party worked example before being trusted (10k items
+/ 200k stable tokens / Sonnet-class rates reproduces that source's $660.69 cached vs.
+$6,060.00 uncached, 89.1% savings, exactly).
+
+## Practicing structured prompting (reference only, not a pipeline feature)
+
+The **Prompt examples** page includes a static XML-tag reference (`<context>`,
+`<instructions>`, `<examples>`, `<input>`, `<format>`, `<thinking>`, `<answer>`) and shows a
+few of the good prompts rewritten using that pattern by hand. This is educational content
+for writing your own prompts well — not a live feature that auto-structures every request.
+An earlier version of this project did auto-structure every request into fixed categories;
+it was removed in favor of the simpler, more general `referenceContent` caching primitive
+above, since automatic per-category structuring added real complexity (five hardcoded
+categories, a category-detection heuristic, an optional LLM call to generate bespoke
+structure) for a narrower benefit than just letting the caller decide what's genuinely
+reusable.
+
+## Effort-level routing, action-safety scanning, and subagent governance
+
+Three governance features sourced from Anthropic's own prompting documentation for
+Claude Opus 5 / Opus 4.8, not invented independently:
+
+- **Effort-level routing** (`lib/router.ts`) — the router now picks an effort level
+  (`low`/`medium`/`high`/`xhigh`/`max`) alongside a model tier. Anthropic's own guidance
+  treats effort as a second, often more impactful cost lever than model choice alone: a
+  cheap request doesn't always need a cheaper model, it often just needs lower effort on
+  the same one. Sent via `output_config: { effort }` on Sonnet/Opus calls only — Haiku
+  doesn't document effort support, so it's never sent there.
+- **Destructive-action scanning** (`lib/actionSafety.ts`) — a scanner parallel to the DLP
+  scanner but for a different risk category: irreversible or high-blast-radius actions
+  (`rm -rf`, `git push --force`, `DROP TABLE`, `terraform destroy`) in agent responses,
+  following Anthropic's own recommended pattern of confirming before destructive,
+  hard-to-reverse, or externally-visible actions rather than executing them silently.
+  Flags for review; this service doesn't execute the commands it observes.
+- **Subagent spawn governance** (`lib/subagentGovernor.ts`) — deterministic depth,
+  concurrency, and cumulative-budget caps on a tree of subagent requests, mirroring
+  Anthropic's own real mechanism for this: `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`,
+  `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`, and the Agent SDK's `max_budget_usd`. A spawn
+  that would exceed the tree's policy is blocked **before** any model call, the same
+  "block before spending tokens" principle as the clarity check. Verified live: a chain of
+  spawned requests correctly proceeds through depth 1, 2, 3, then is blocked at depth 4
+  with zero tokens spent on the blocked call. Try it in the Playground — send a request,
+  then use "Simulate subagent spawns" to watch the cap trigger for real.
+
+## Compliance control mapping (`/compliance`)
+
+The honest version of what the sales-demo "Mapped ✓" badges used to claim without backing. Every control maps a
+specific, numbered requirement from SOC 2, ISO 42001, EU AI Act, NIST AI RMF, HIPAA, or GDPR to the exact file
+that satisfies it, with a real status — `implemented`, `partial`, `gap`, or `requires_external_audit` — not a
+decorative checkmark. See `lib/complianceControls.ts` for the full mapping and the reasoning behind each status.
+
+**Hard boundary, worth internalizing**: this documents technical control *support*. It is not legal or
+compliance advice, and it does not constitute certification — SOC 2 Type II and ISO 42001 both require an
+accredited third-party auditor reviewing evidence over months, and no software can self-certify either one. A
+real deployment should have this reviewed by qualified compliance counsel before it's shown to a customer or
+regulator.
+
+## Authentication
+
+Real key management now lives at **/settings/keys**: generate a key (shown once, stored only
+as a SHA-256 hash), list keys with last-used timestamps, revoke instantly with no server
+restart. This is what a client actually gets when you provision them — see
+`lib/apiKeys.ts`.
+
+The old flat `API_KEYS` env var still works too, as a fallback/seed mechanism (comma-separated
+`key:clientId` pairs), useful for CI or bootstrapping without going through the UI. Both
+mechanisms feed the same `authenticate()` check in `lib/auth.ts`, and every event gets scoped
+to the resulting `clientId` either way.
+
+Leave everything unset for local dev — the app falls open to a single `demo-client` so the
+Playground keeps working with zero setup. One important, tested behavior: **that fall-open
+only applies if a key has never been created.** Revoking your last remaining key correctly
+rejects requests rather than silently reopening the system — an earlier version of this
+feature got that wrong (used "any active keys?" instead of "have keys ever existed?" to
+decide), and the test suite caught it immediately; see
+`hasAnyKeyRecordsEver()` in `lib/apiKeys.ts` for the fix and the reasoning.
+
+**Key management itself has no access control by default** — set `ADMIN_KEY` in
+`.env.local` before deploying `/settings/keys` anywhere reachable by anyone but you; see
+`lib/adminAuth.ts`.
+
+## What's intentionally simplified for this MVP
+
+This is scoped down from the full product concept on purpose — being explicit about the gap
+matters more than pretending it isn't there:
+
+- **Storage** is a flat JSON file (`lib/db.ts`), not Postgres/ClickHouse. Swap the three
+  functions in that file and nothing else in the app needs to change.
+- **DLP** is regex pattern matching, not a context-aware ML classifier. It will miss
+  paraphrased or unstructured sensitive data that a production DLP engine (Nightfall/Strac-style)
+  would catch — see the accuracy gap discussed in `docs/product-context.md`.
+- **Routing** is a hand-tuned heuristic, not a trained classifier or an evaluation-backed
+  quality router. Legible and free, but not the highest-accuracy approach at scale.
+- **API key auth is minimal** (`lib/auth.ts`) — a flat env var, no hashing, no rotation, no
+  rate limiting. Real enough to demonstrate client-scoping, not real enough for production.
+- **The Copilot connector runs on mock data by default.** The normalization logic and event
+  pipeline are real, but the actual Microsoft Graph/Purview fetch requires an Azure AD app
+  registration on a real M365 tenant with Copilot audit permissions — set
+  `USE_MOCK_COPILOT_DATA=false` and `COPILOT_GRAPH_TOKEN` once you have that.
+- **No multi-tenant billing, SSO, or full RBAC** — API keys give client isolation, not a full
+  enterprise auth story.
+
+## Why this shape
+
+This MVP intentionally proves the riskiest and most differentiated part of the product
+first — a clarity/optimizer stage that holds execution before tokens are spent — rather than
+the token-tracking and DLP pieces alone, which are well-covered by existing tools
+(Helicone, Langfuse, Nightfall, Strac, and others). See `docs/product-context.md` for the
+fuller competitive analysis and phased roadmap this MVP is a slice of.
+
+## Keeping pricing data current
+
+Anthropic doesn't publish a pricing API — the rates in `lib/pricingConfig.json` come from
+manually reading [the pricing docs page](https://platform.claude.com/docs/en/about-claude/pricing),
+not from a live endpoint. This is deliberate, not a shortcut:
+
+- **No official API exists to connect to.** Third-party trackers scrape the same docs page
+  this project does; there's no first-party JSON source.
+- **Live scraping in the app's request path would be a bad idea even if one existed.** It
+  would put an external network call in the cost-calculation hot path (which should be
+  instant), and a silent parsing failure on a docs-page redesign could produce wrong numbers
+  with no error — worse than a static, dated snapshot.
+- **The right pattern is an out-of-band refresh, not a live connection.** `lib/pricingConfig.json`
+  is a checked-in snapshot with a `lastVerified` date and source URL, shown on the Pricing
+  page. The app always reads this local file — fast, dependency-free, and honest about its
+  own freshness.
+
+To refresh it: either ask Claude directly ("check current Claude pricing and update
+`lib/pricingConfig.json`"), or set up a monthly [Claude Cowork scheduled task](https://support.claude.com/en/articles/13854387-schedule-recurring-tasks-in-claude-cowork)
+pointed at this file with an instruction like *"fetch the Anthropic pricing docs, compare
+against `lib/pricingConfig.json`, and update it if anything changed."*
+
+## Stack
+
+Next.js 15 (App Router) + TypeScript + Tailwind, single repo, deployable on Vercel with no
+external services required in mock mode.
