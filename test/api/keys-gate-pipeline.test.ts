@@ -32,16 +32,13 @@ describe("Generated keys actually gate the real pipeline (not just the key-manag
     const createRes = await createKeyPOST(postRequest("/api/keys", { clientId: "acme-corp", label: "e2e test 3" }));
     const { rawKey, record } = await createRes.json();
 
-    // Works before revocation
     const before = await checkPOST(
       postRequest("/api/check", { agentId: "a1", prompt: "a normal enough test prompt here" }, { "x-api-key": rawKey })
     );
     expect(before.status).toBe(200);
 
-    // Revoke
     await revokeKeyDELETE(deleteRequest(`/api/keys/${record.id}`), { params: Promise.resolve({ id: record.id }) });
 
-    // Same key, same pipeline endpoint, now rejected — no restart, no delay
     const after = await checkPOST(
       postRequest("/api/check", { agentId: "a1", prompt: "a normal enough test prompt here" }, { "x-api-key": rawKey })
     );

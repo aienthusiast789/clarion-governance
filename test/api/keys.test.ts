@@ -11,7 +11,6 @@ describe("API key management routes", () => {
     expect(data.rawKey).toMatch(/^key_/);
     expect(data.record.clientId).toBe("acme-corp");
     expect(data.record.label).toBe("Prod key");
-    // The response must never contain the hash alongside a way to derive the raw key from it
     expect(data.record.keyHash).toBeUndefined();
   });
 
@@ -29,7 +28,7 @@ describe("API key management routes", () => {
     expect(data.keys).toHaveLength(2);
     for (const k of data.keys) {
       expect(k.keyPrefix).toMatch(/^key_/);
-      expect(k.keyPrefix.length).toBeLessThan(20); // prefix only, not the full key
+      expect(k.keyPrefix.length).toBeLessThan(20);
     }
   });
 

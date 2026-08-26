@@ -1,5 +1,6 @@
 import { PipelineEvent } from "./types";
 import { getPool, ensureSchema } from "./pgClient";
+import { countBlockedSpawns } from "./blockedSpawns";
 
 /**
  * Real Postgres storage, replacing the flat JSON file this project started
@@ -85,7 +86,12 @@ export async function getStats(clientId?: string) {
   const totalCost = events.reduce((s, e) => s + e.costUsd, 0);
   const flaggedCount = events.filter((e) => e.flags.length > 0).length;
   const actionFlaggedCount = events.filter((e) => (e.actionFlags?.length ?? 0) > 0).length;
-  const blockedSpawnCount = events.filter((e) => e.subagent?.blocked).length;
+  // This used to be `events.filter((e) => e.subagent?.blocked).length`,
+  // which could never be anything but 0 — a blocked spawn never reaches
+  // addEvent() (see app/api/process/route.ts), so it never existed in the
+  // `events` table to filter for. Fixed to query the dedicated table that
+  // actually records blocks (lib/blockedSpawns.ts).
+  const blockedSpawnCount = await countBlockedSpawns(clientId);
   const clarityTriggered = events.filter((e) => e.clarity.ambiguous).length;
 
   const byTier: Record<string, { count: number; cost: number }> = {};

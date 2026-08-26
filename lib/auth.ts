@@ -8,8 +8,15 @@ import { findClientByRawKey, hasAnyKeyRecordsEver } from "./apiKeys";
  * through the UI — but a real client today gets a generated key from
  * /settings/keys, not a hand-typed one in an env file.
  *
- * Now async because the dynamic key store queries Postgres — every call
- * site was updated to await this.
+ * /settings/keys is intentionally not linked from the main navigation
+ * (it's an internal admin tool, not something a visitor or prospect needs
+ * to see) but the route and its API endpoints are fully live — reachable
+ * directly, protected by ADMIN_KEY (see lib/adminAuth.ts).
+ *
+ * This is what makes Pattern B (and multi-client usage generally) real:
+ * without it, "agentId" is just free text a client could set to anything,
+ * including someone else's name. With it, every event is scoped to the
+ * client who authenticated, not to whatever string was typed into a form.
  */
 
 export interface AuthResult {

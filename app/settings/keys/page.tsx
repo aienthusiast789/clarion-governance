@@ -84,7 +84,8 @@ export default function ApiKeysPage() {
           <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">.env.local</code> — see{" "}
           <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">lib/adminAuth.ts</code>. It falls
           open by design for local dev, same as everything else in this MVP, but that means this page is not safe
-          to deploy publicly as-is.
+          to deploy publicly as-is. This page is intentionally not linked from the main navigation for that reason
+          — bookmark it directly if you need it.
         </p>
       </div>
 

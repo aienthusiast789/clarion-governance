@@ -2,9 +2,8 @@ import crypto from "crypto";
 import { getPool, ensureSchema } from "./pgClient";
 
 /**
- * Real API key management, now backed by Postgres instead of a JSON file —
- * same reasoning as lib/db.ts. The raw key is shown exactly once, at
- * creation; only its SHA-256 hash is ever stored, same as before.
+ * Real API key management, backed by Postgres. The raw key is shown
+ * exactly once, at creation; only its SHA-256 hash is ever stored.
  */
 
 export interface ApiKeyRecord {
@@ -64,12 +63,10 @@ export async function listApiKeys(): Promise<ApiKeyRecord[]> {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function revokeApiKey(id: string): Promise<boolean> {
-  // A malformed id (not a UUID at all — e.g. someone probing with "not-real")
-  // must return false, not let Postgres throw a raw type error for an
-  // invalid UUID literal. The old JSON-file version handled this
-  // automatically (a plain .find() just doesn't match), so this is a real
-  // behavioral edge case Postgres surfaced immediately in testing that the
-  // file-based version could never have caught.
+  // A malformed id (not a UUID at all) must return false, not let Postgres
+  // throw a raw type error for an invalid UUID literal — a real edge case
+  // Postgres surfaced during testing that the old JSON-file version could
+  // never have caught.
   if (!UUID_RE.test(id)) return false;
 
   await ensureSchema();
@@ -90,9 +87,8 @@ export async function findClientByRawKey(rawKey: string): Promise<string | null>
   );
   if (result.rowCount === 0) return null;
 
-  // Update lastUsedAt — real, if simple, usage tracking. Fire-and-forget
-  // is deliberate here: a slightly stale lastUsedAt is harmless, and we
-  // don't want auth to block on a second write on every single request.
+  // Fire-and-forget lastUsedAt update — a slightly stale timestamp is
+  // harmless, and auth shouldn't block on a second write per request.
   getPool()
     .query("UPDATE api_keys SET last_used_at = now() WHERE key_hash = $1", [hash])
     .catch(() => {});
@@ -100,6 +96,15 @@ export async function findClientByRawKey(rawKey: string): Promise<string | null>
   return result.rows[0].client_id as string;
 }
 
+/**
+ * Distinct from checking "any active keys" on purpose. Used only to decide
+ * whether authenticate() should fall open for zero-config local dev — and
+ * it must stay true forever once a single key has ever been created, even
+ * after every key is later revoked. Using an "any active?" check here
+ * instead would be a real security bug: revoking your last active key
+ * would make the system decide "no keys configured" and grant
+ * unauthenticated access to everyone.
+ */
 export async function hasAnyKeyRecordsEver(): Promise<boolean> {
   await ensureSchema();
   const result = await getPool().query("SELECT 1 FROM api_keys LIMIT 1");

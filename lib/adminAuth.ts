@@ -6,7 +6,7 @@ import { NextRequest } from "next/server";
  * pipeline. Set ADMIN_KEY in .env.local for anything beyond local dev.
  *
  * Deliberately simple, and deliberately insecure by default: if ADMIN_KEY
- * isn't set, this falls open so the Settings page works out of the box
+ * isn't set, this falls open so the settings page works out of the box
  * for local development — the same "fall open with zero config" pattern
  * used everywhere else in this MVP. This is not acceptable for a real
  * deployment; set ADMIN_KEY before putting this anywhere reachable by

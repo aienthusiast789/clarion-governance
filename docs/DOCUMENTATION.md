@@ -277,7 +277,67 @@ tested, only the live Graph API call is stubbed pending real tenant credentials.
 
 ---
 
-## 6. What's real vs. simplified
+## 6. Model router — scoring rules reference
+
+The router (`lib/router.ts`) computes one complexity score per request, then looks that
+score up against two independent tables — one for model tier, one for effort level. This
+section documents the exact rule set, since it's a hand-built heuristic (not derived from
+any external benchmark or Anthropic guideline — see the honest caveat below).
+
+### Scoring inputs
+
+| Signal | Score impact |
+|---|---|
+| Prompt > 120 words | +2 |
+| Prompt 41–120 words | +1 |
+| Contains code syntax (`` ``` ``, `function`, `class`, `def`, `import`, `const`, `=>`, `select *`) | +2 |
+| Each high-complexity keyword — *architect, refactor, debug, algorithm, database schema, security, vulnerability, multi-step, reasoning, prove, root cause, migrate, compare and contrast, strategy, design a system* | +2 each |
+| Each low-complexity keyword — *rewrite, shorten, summarize, fix typo, translate, reformat, email, tone, capitalize, spellcheck, list, yes or no* | −2 each |
+| More than 2 list/bullet markers | +1 |
+
+### Table 1 — model tier
+
+| Score | Tier | Model ID |
+|---|---|---|
+| ≤ −1 | Haiku | `claude-haiku-4-5-20251001` |
+| 0 to 3 | Sonnet | `claude-sonnet-5` |
+| ≥ 4 | Opus | `claude-opus-4-8` |
+
+### Table 2 — effort level
+
+| Score | Effort |
+|---|---|
+| ≤ −1 | low |
+| 0 to 1 | medium |
+| 2 to 3 | high |
+| 4 to 5 | xhigh |
+| ≥ 6 | max |
+
+Both tables read off the *same* score via two separate lookups — a request is scored once,
+then mapped twice.
+
+### Worked example
+
+*"Refactor the auth module, fix the security vulnerability, debug the race condition"*
+
+`refactor` (+2) + `security` (+2) + `vulnerability` (+2) + `debug` (+2) = **score 8** →
+**Opus**, effort **max**.
+
+### What's grounded in real guidance, and what isn't
+
+The five-level effort scale (`low`/`medium`/`high`/`xhigh`/`max`) and the general principle
+of when to reach for each level come from Anthropic's own prompting documentation for Opus
+5 / Opus 4.8 — real source, not invented. The specific keyword lists, the +2/-2/+1 scoring
+weights, and the score thresholds that decide each tier boundary are a hand-tuned heuristic
+with **no external source** — not derived from a benchmark, a research paper, or any
+published guideline. It's legible and testable (see `test/lib/router.test.ts`), but not
+validated against real-world routing accuracy data. A production version would replace this
+with a small trained classifier and/or evaluation-backed routing, as noted in the code
+comment in `lib/router.ts` itself.
+
+---
+
+## 7. What's real vs. simplified
 
 Being explicit about this matters more than hiding it — see `README.md` for the full list.
 In short: the governance logic (clarity, routing, DLP, cost, logging) is fully real and

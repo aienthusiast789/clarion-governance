@@ -34,9 +34,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 <Link href="/compliance" className="text-ink-dim hover:text-ink transition-colors">
                   Compliance
                 </Link>
-                <Link href="/settings/keys" className="text-ink-dim hover:text-ink transition-colors">
-                  API keys
-                </Link>
                 <Link href="/pricing" className="text-ink-dim hover:text-ink transition-colors">
                   Pricing
                 </Link>

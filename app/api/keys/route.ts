@@ -23,8 +23,8 @@ export async function POST(req: NextRequest) {
   const label = typeof body.label === "string" && body.label ? body.label : "Unlabeled key";
   const { rawKey, record } = await generateApiKey(body.clientId, label);
   // Never return keyHash, even though it's one-way — no reason to expose
-  // it, and doing so invites someone to (wrongly) treat it as a secret to protect
-  // rather than the raw key, which is the thing that actually needs protecting.
+  // it, and doing so invites treating it as a secret to protect rather
+  // than the raw key, which is the thing that actually needs protecting.
   const { keyHash: _keyHash, ...safeRecord } = record;
   return NextResponse.json({ rawKey, record: safeRecord });
 }

@@ -84,7 +84,7 @@ export const COMPLIANCE_CONTROLS: ComplianceControl[] = [
     requirement: "The entity implements controls to protect data in transit and at rest.",
     status: "gap",
     satisfiedBy: "—",
-    notes: "Not implemented in this MVP. Encryption in transit depends on how it's deployed (HTTPS via hosting provider); encryption at rest of the event store is not implemented at all — it's a plain JSON file.",
+    notes: "Not fully implemented. Encryption in transit is handled by the hosting provider (Render terminates TLS automatically — this is the HTTPS-by-default piece, not something this codebase configures itself). Encryption at rest for the Postgres database has not been explicitly configured or verified — it depends on the hosting provider's defaults, which haven't been audited here.",
   },
   {
     id: "soc2-report",

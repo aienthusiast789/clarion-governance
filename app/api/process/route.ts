@@ -9,6 +9,7 @@ import { calculateCost, calculateCostWithCache } from "@/lib/pricing";
 import { scanForSensitiveData } from "@/lib/dlp";
 import { scanForDestructiveActions } from "@/lib/actionSafety";
 import { addEvent } from "@/lib/db";
+import { addBlockedSpawn } from "@/lib/blockedSpawns";
 import { authenticate } from "@/lib/auth";
 import { resolveSubagentContext } from "@/lib/subagentGovernor";
 
@@ -52,6 +53,12 @@ export async function POST(req: NextRequest) {
   // Stage 0: subagent-tree governance — block BEFORE spending any tokens, same principle as the clarity check.
   const subagentResolution = await resolveSubagentContext(body, auth.clientId!);
   if (!subagentResolution.allowed) {
+    // Record the block itself — this is the fix for a real bug: without
+    // this line, a blocked spawn was never written anywhere at all (this
+    // function returns before ever reaching addEvent() below), so the
+    // dashboard's "subagent spawns blocked" stat could never read
+    // anything but zero, no matter how many spawns actually got blocked.
+    await addBlockedSpawn({ clientId: auth.clientId!, agentId, info: subagentResolution.info });
     return NextResponse.json({
       status: "spawn_blocked",
       subagent: subagentResolution.info,

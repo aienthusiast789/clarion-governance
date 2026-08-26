@@ -45,3 +45,24 @@ CREATE TABLE IF NOT EXISTS api_keys (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+
+-- Blocked subagent spawn attempts, deliberately separate from the events
+-- table. A blocked spawn never makes a model call — no tokens, no cost, no
+-- response — so it doesn't fit the shape of a completed event. Recording
+-- it here (rather than as a degenerate row in `events`) is what actually
+-- makes the "subagent spawns blocked" dashboard stat possible: a blocked
+-- attempt was never being written anywhere before, so that stat could
+-- structurally never read anything but zero.
+CREATE TABLE IF NOT EXISTS blocked_spawns (
+  id UUID PRIMARY KEY,
+  timestamp TIMESTAMPTZ NOT NULL,
+  client_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  root_request_id TEXT NOT NULL,
+  depth INTEGER NOT NULL,
+  block_reason TEXT NOT NULL,
+  tree_spend_so_far_usd DOUBLE PRECISION NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_blocked_spawns_client_id ON blocked_spawns(client_id);
