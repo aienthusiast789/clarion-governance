@@ -23,6 +23,21 @@ export const PRICING_LAST_VERIFIED = pricingConfig.lastVerified;
 export const PRICING_SOURCE = pricingConfig.source;
 export const CACHE_WRITE_MULTIPLIER = pricingConfig.cache.write5mMultiplier;
 export const CACHE_READ_MULTIPLIER = pricingConfig.cache.readMultiplier;
+export const SESSION_RUNTIME_PER_HOUR = pricingConfig.sessionRuntime.perHourUsd;
+
+/**
+ * Cost for Claude Managed Agents session runtime. The input here —
+ * activeSeconds — must be Anthropic's own reported number
+ * (session.usage.active_seconds from the real Sessions API), not a value
+ * computed by timing requests locally. Clarion has no concept of a
+ * session's running/idle state on its own; that distinction only exists
+ * inside Anthropic's session tracking, so this function trusts the caller
+ * to have sourced the number correctly rather than trying to derive it.
+ */
+export function calculateSessionRuntimeCost(activeSeconds: number): number {
+  const cost = (activeSeconds / 3600) * SESSION_RUNTIME_PER_HOUR;
+  return Math.round(cost * 1_000_000) / 1_000_000;
+}
 
 export function calculateCost(tier: ModelTier, inputTokens: number, outputTokens: number): number {
   const cfg = MODEL_CONFIG[tier];

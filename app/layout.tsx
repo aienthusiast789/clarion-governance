@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { NavLinks } from "@/components/NavLinks";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -24,32 +25,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                   Clarion
                 </span>
               </Link>
-              <nav className="flex items-center gap-6 text-sm">
-                <Link href="/playground" className="text-ink-dim hover:text-ink transition-colors">
-                  Live console
-                </Link>
-                <Link href="/dashboard" className="text-ink-dim hover:text-ink transition-colors">
-                  Command center
-                </Link>
-                <Link href="/compliance" className="text-ink-dim hover:text-ink transition-colors">
-                  Compliance
-                </Link>
-                <Link href="/pricing" className="text-ink-dim hover:text-ink transition-colors">
-                  Pricing
-                </Link>
-                <Link href="/examples" className="text-ink-dim hover:text-ink transition-colors">
-                  Prompt examples
-                </Link>
-                <Link href="/integrations" className="text-ink-dim hover:text-ink transition-colors">
-                  Integrations
-                </Link>
-                <a
-                  href="https://github.com"
-                  className="text-ink-dim hover:text-ink transition-colors font-mono text-xs border border-line-strong rounded px-2 py-1"
-                >
-                  README
-                </a>
-              </nav>
+              <NavLinks />
             </div>
           </header>
           <main className="flex-1">{children}</main>

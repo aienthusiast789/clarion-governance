@@ -126,6 +126,7 @@ export async function POST(req: NextRequest) {
         eligibilityReason: result.cacheEligibilityReason,
       },
       subagent: subagentResolution.info,
+      ...(result.speed !== undefined ? { speed: result.speed } : {}),
     };
   } else {
     // --- Plain optimizer path ---
@@ -163,6 +164,7 @@ export async function POST(req: NextRequest) {
       mocked: result.mocked,
       latencyMs: Date.now() - start,
       subagent: subagentResolution.info,
+      ...(result.speed !== undefined ? { speed: result.speed } : {}),
     };
   }
 

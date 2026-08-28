@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { PipelineEvent } from "@/lib/types";
 import { PipelineTrace } from "@/components/PipelineTrace";
 
@@ -44,6 +44,78 @@ export default function Playground() {
   const [spawnBlocked, setSpawnBlocked] = useState<{ reason: string } | null>(null);
   const [spawnLog, setSpawnLog] = useState<{ depth: number; cost: number; blocked: boolean; reason?: string }[]>([]);
   const [spawning, setSpawning] = useState(false);
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadWarning, setUploadWarning] = useState<string | null>(null);
+  const [parsing, setParsing] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const MAX_TEXT_UPLOAD_BYTES = 500_000; // plain text files, read client-side
+  const PARSED_FORMATS = [".pdf", ".docx", ".xlsx", ".xls"];
+
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // reset so re-selecting the same file still fires onChange
+    if (!file) return;
+
+    setUploadError(null);
+    setUploadWarning(null);
+    const lowerName = file.name.toLowerCase();
+    const needsServerParsing = PARSED_FORMATS.some((ext) => lowerName.endsWith(ext));
+
+    if (needsServerParsing) {
+      // PDF/DOCX/Excel — real parsing, done server-side (lib for these
+      // don't run meaningfully in a browser via FileReader; see
+      // app/api/parse-document/route.ts for why this is a server route).
+      setParsing(true);
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const res = await fetch("/api/parse-document", { method: "POST", body: form });
+        const data = await res.json();
+        if (!res.ok) {
+          setUploadError(data.error || `Failed to parse "${file.name}".`);
+          return;
+        }
+        setReferenceContent(data.text);
+        setUploadedFileName(data.filename);
+        if (data.truncated) {
+          setUploadWarning(`"${file.name}" was long — truncated to ~50,000 tokens of extracted text.`);
+        }
+      } catch {
+        setUploadError(`Couldn't reach the parsing service for "${file.name}". Try again.`);
+      } finally {
+        setParsing(false);
+      }
+      return;
+    }
+
+    // Plain text formats — read directly in the browser, no round trip needed.
+    if (file.size > MAX_TEXT_UPLOAD_BYTES) {
+      setUploadError(`"${file.name}" is ${(file.size / 1000).toFixed(0)}KB — over the 500KB limit for plain text files.`);
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === "string" ? reader.result : "";
+      // A crude but effective binary-file detector: readAsText() on an
+      // unsupported binary format (e.g. an image) doesn't error, it just
+      // produces garbled text full of control characters.
+      // eslint-disable-next-line no-control-regex
+      const controlCharRatio = (text.match(/[\x00-\x08\x0E-\x1F]/g)?.length ?? 0) / Math.max(1, text.length);
+      if (controlCharRatio > 0.02) {
+        setUploadError(
+          `"${file.name}" looks like a binary format this app doesn't parse (PDF/DOCX/XLSX are supported — see the upload button; other binary formats like images aren't).`
+        );
+        return;
+      }
+      setReferenceContent(text);
+      setUploadedFileName(file.name);
+    };
+    reader.onerror = () => setUploadError(`Couldn't read "${file.name}".`);
+    reader.readAsText(file);
+  }
 
   const referenceTokenEstimate = Math.ceil(referenceContent.length / 4);
 
@@ -155,24 +227,49 @@ export default function Playground() {
 
         <div className="flex items-center justify-between mb-1.5">
           <label className="block text-xs font-mono text-ink-faint uppercase tracking-widest">
-            Reference content (optional \u2014 cached if large enough)
+            Reference content (optional — cached if large enough)
           </label>
-          <button
-            onClick={() => setReferenceContent(KNOWLEDGE_BASE_EXAMPLE)}
-            className="text-[11px] text-signal hover:underline font-mono"
-          >
-            load example KB
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={parsing}
+              className="text-[11px] text-signal hover:underline font-mono disabled:opacity-50"
+            >
+              {parsing ? "parsing…" : "upload file"}
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,.md,.csv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
+            <button
+              onClick={() => { setReferenceContent(KNOWLEDGE_BASE_EXAMPLE); setUploadedFileName(null); setUploadError(null); setUploadWarning(null); }}
+              className="text-[11px] text-signal hover:underline font-mono"
+            >
+              load example KB
+            </button>
+          </div>
         </div>
         <textarea
           value={referenceContent}
-          onChange={(e) => setReferenceContent(e.target.value)}
+          onChange={(e) => { setReferenceContent(e.target.value); setUploadedFileName(null); }}
           rows={4}
-          placeholder="Paste a knowledge base, policy doc, or few-shot examples here \u2014 reused across many requests, cached if \u2265 1,024 tokens"
+          placeholder="Paste a knowledge base, policy doc, or few-shot examples here — or upload a .txt, .md, .pdf, .docx, .xlsx, or .xls file above"
           className="w-full bg-surface border border-line-strong rounded px-3 py-2 text-xs text-ink mb-1 focus:outline-none focus:border-signal resize-none font-mono"
         />
+        {uploadedFileName && !uploadError && (
+          <p className="text-[11px] text-safe font-mono mb-1">✓ parsed and loaded from {uploadedFileName}</p>
+        )}
+        {uploadWarning && (
+          <p className="text-[11px] text-warn font-mono mb-1">{uploadWarning}</p>
+        )}
+        {uploadError && (
+          <p className="text-[11px] text-warn font-mono mb-1">{uploadError}</p>
+        )}
         <p className="text-[11px] text-ink-faint font-mono mb-4">
-          ~{referenceTokenEstimate} tokens {referenceContent && (referenceTokenEstimate >= 1024 ? "\u2014 eligible for caching" : "\u2014 below 1,024 minimum, won't cache")}
+          ~{referenceTokenEstimate} tokens {referenceContent && (referenceTokenEstimate >= 1024 ? "— eligible for caching" : "— below 1,024 minimum, won't cache")}
         </p>
 
         <button
@@ -219,7 +316,7 @@ export default function Playground() {
 
         {clarifyQuestion && (
           <div className="border border-warn/30 bg-warn/10 rounded-lg p-4">
-            <p className="text-warn text-sm font-medium mb-1">Clarification needed \u2014 no tokens spent yet</p>
+            <p className="text-warn text-sm font-medium mb-1">Clarification needed — no tokens spent yet</p>
             <p className="text-ink-dim text-sm mb-3">{clarifyQuestion}</p>
             <button
               onClick={() => submit(true)}
@@ -252,7 +349,7 @@ export default function Playground() {
               </button>
             </div>
             <p className="text-ink-dim text-xs mb-2">
-              Each spawn is a real request with parentRequestId set to the previous one \u2014 depth, tree budget, and
+              Each spawn is a real request with parentRequestId set to the previous one — depth, tree budget, and
               concurrency are enforced for real, the same governance caps Claude Code uses (max depth 3, $2.00 tree
               budget, 5 concurrent, by default here).
             </p>
@@ -262,7 +359,7 @@ export default function Playground() {
                   <p key={i} className="text-xs font-mono">
                     <span className={s.blocked ? "text-risk" : "text-safe"}>{s.blocked ? "BLOCKED" : "ok"}</span>{" "}
                     <span className="text-ink-dim">
-                      depth {s.depth} \u00b7 tree spend ${s.cost.toFixed(4)}
+                      depth {s.depth} · tree spend ${s.cost.toFixed(4)}
                       {s.reason ? ` \u2014 ${s.reason}` : ""}
                     </span>
                   </p>

@@ -98,6 +98,52 @@ model), Vercel requires wiring up a separate managed Postgres (Neon, Supabase) s
 itself doesn't host databases and its serverless functions have a read-only filesystem,
 which is what made the old JSON-file approach a hard blocker there specifically.
 
+## Document upload (Live console)
+
+Upload a real document — `.txt`, `.md`, `.csv`, `.json`, `.log` (read directly in the
+browser), or `.pdf`, `.docx`, `.xlsx`, `.xls` (parsed server-side via `pdf-parse`,
+`mammoth`, and `xlsx`) — as reference content. Its extracted text flows into the same
+`referenceContent` field the caching feature already uses, so uploading a document and
+asking a question about it produces a real input-token count covering **both** the
+document and the prompt together — not two separate estimates. This was already true of
+the existing pipeline (`callClaudeWithCaching` sums the system block and user message
+token counts, whether from real Anthropic usage data or the local estimate), so the new
+work here was specifically getting real text out of binary formats, not new token math.
+
+Verified against real generated test files (not just trusting the parser libraries): a
+real `.pdf`, `.docx`, and `.xlsx` were each parsed and the extracted text matched exactly
+what was written into the source file. One real bug was found and fixed in the process —
+`pdf-parse` (built on `pdfjs-dist`) tries to load a worker file via a relative path that
+Next.js's server bundler doesn't preserve; fixed by pointing `PDFParse.setWorker()` at the
+file's real absolute path on disk (see `app/api/parse-document/route.ts`).
+
+## Session runtime cost (Claude Managed Agents)
+
+`/api/report` (Pattern B) optionally accepts `sessionActiveSeconds` for clients running a
+Claude Managed Agents session, billed at $0.08/hour on top of token cost. **This must be
+Anthropic's own reported number** — copied directly from `session.usage.active_seconds` in
+a real Sessions API response — never computed locally via timestamps. Clarion has no
+concept of a session's running/idle state on its own; that distinction only exists inside
+Anthropic's real session tracking, so this deliberately doesn't try to approximate it.
+
+Verified against Anthropic's own published worked example, not just internal consistency:
+their docs show a 1-hour Opus 5 session (50k input tokens, 15k output tokens) totaling
+exactly $0.705. Reproduced that exact number through the real, running `/api/report`
+endpoint — see `test/api/session-runtime.test.ts`.
+
+## What's captured from Claude's real API responses vs. what isn't
+
+Not every Anthropic pricing modifier has a corresponding field to read — worth being
+precise about which is which:
+
+| Modifier | Real response field | Captured in Clarion? |
+|---|---|---|
+| Prompt caching | `usage.cache_creation_input_tokens`, `usage.cache_read_input_tokens` | Yes — drives the whole caching feature |
+| Session runtime (Managed Agents) | `session.usage.active_seconds` | Yes, via client self-report on `/api/report` — see below |
+| Fast mode | `usage.speed` (`"fast"` \| `"standard"`) | Yes, read and stored when present — but Clarion never *requests* fast mode itself (no `speed: "fast"` parameter, no beta header), so this will typically be `undefined` on real calls today. Scaffolding for later, not active use. |
+| Batch API discount | *(no response field — determined by which endpoint you call)* | Not applicable; nothing to read |
+| Long context pricing | *(no response field — no separate tier for the models used here)* | Not applicable; Sonnet 5 and Opus 4.8 bill the full 1M-token window at one flat rate |
+
 ## Testing
 
 ```bash

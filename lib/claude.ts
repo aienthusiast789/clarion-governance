@@ -11,6 +11,16 @@ export interface ClaudeCacheCallResult {
   mocked: boolean;
   cacheEligible: boolean;
   cacheEligibilityReason: string;
+  /**
+   * Anthropic's real usage.speed field ("fast" | "standard"), read
+   * directly off the API response — never inferred or guessed. In
+   * practice this will almost always be undefined today: usage.speed is
+   * documented under the fast-mode beta feature, and Clarion never sends
+   * speed: "fast" or the fast-mode beta header, so ordinary calls likely
+   * don't populate it. This is scaffolding for if fast-mode request
+   * support is added later, not a claim that fast mode is in active use.
+   */
+  speed?: "fast" | "standard";
 }
 
 /**
@@ -51,6 +61,9 @@ export async function callClaudeWithCaching(
       mocked: true,
       cacheEligible: eligibility.eligible,
       cacheEligibilityReason: eligibility.reason,
+      // No real speed data in mock mode — deliberately left undefined
+      // rather than defaulting to "standard", since that would imply a
+      // real API told us so.
     };
   }
 
@@ -98,6 +111,7 @@ export async function callClaudeWithCaching(
     mocked: false,
     cacheEligible: eligibility.eligible,
     cacheEligibilityReason: eligibility.reason,
+    speed: usage.speed,
   };
 }
 
@@ -113,6 +127,8 @@ export interface ClaudeCallResult {
   inputTokens: number;
   outputTokens: number;
   mocked: boolean;
+  /** Anthropic's real usage.speed field — see the same doc comment on ClaudeCacheCallResult for why this is usually undefined today. */
+  speed?: "fast" | "standard";
 }
 
 export async function callClaude(
@@ -166,5 +182,6 @@ export async function callClaude(
     inputTokens: data.usage?.input_tokens ?? estimateTokens(systemPrompt + userPrompt),
     outputTokens: data.usage?.output_tokens ?? estimateTokens(text),
     mocked: false,
+    speed: data.usage?.speed,
   };
 }

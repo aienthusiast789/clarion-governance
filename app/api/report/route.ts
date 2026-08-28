@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { ReportRequest, PipelineEvent } from "@/lib/types";
-import { calculateCost } from "@/lib/pricing";
+import { calculateCost, calculateSessionRuntimeCost } from "@/lib/pricing";
 import { scanForSensitiveData } from "@/lib/dlp";
 import { scanForDestructiveActions } from "@/lib/actionSafety";
 import { addEvent } from "@/lib/db";
@@ -15,6 +15,11 @@ import { authenticate } from "@/lib/auth";
  * action-safety scanned, and the event lands in the same dashboard as
  * Pattern A events — the governance layer doesn't care which pattern
  * produced the data.
+ *
+ * Optionally accepts sessionActiveSeconds for Claude Managed Agents
+ * sessions — see the doc comment on ReportRequest for the sourcing
+ * requirement (must be Anthropic's own reported number, never computed
+ * locally).
  */
 export async function POST(req: NextRequest) {
   const auth = await authenticate(req);
@@ -32,8 +37,19 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
+  if (body.sessionActiveSeconds !== undefined) {
+    if (typeof body.sessionActiveSeconds !== "number" || body.sessionActiveSeconds < 0) {
+      return NextResponse.json(
+        { error: "sessionActiveSeconds, if provided, must be a non-negative number sourced from Anthropic's session usage.active_seconds" },
+        { status: 400 }
+      );
+    }
+  }
 
-  const costUsd = calculateCost(body.tier, body.inputTokens, body.outputTokens);
+  const tokenCostUsd = calculateCost(body.tier, body.inputTokens, body.outputTokens);
+  const sessionRuntimeCostUsd =
+    body.sessionActiveSeconds !== undefined ? calculateSessionRuntimeCost(body.sessionActiveSeconds) : undefined;
+  const costUsd = tokenCostUsd + (sessionRuntimeCostUsd ?? 0);
   const promptFlags = scanForSensitiveData(body.prompt, "prompt");
   const responseFlags = scanForSensitiveData(body.response, "response");
   const actionFlags = scanForDestructiveActions(body.response, "response");
@@ -63,6 +79,7 @@ export async function POST(req: NextRequest) {
     actionFlags,
     mocked: false,
     latencyMs: 0,
+    ...(body.sessionActiveSeconds !== undefined ? { sessionActiveSeconds: body.sessionActiveSeconds, sessionRuntimeCostUsd } : {}),
   };
 
   await addEvent(event);

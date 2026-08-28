@@ -100,6 +100,24 @@ export interface PipelineEvent {
   referenceContentPreview?: string;
   /** Present only when this request is part of a subagent tree (root or spawned child) — see lib/subagentGovernor.ts. */
   subagent?: SubagentInfo;
+  /**
+   * Present only for Claude Managed Agents sessions reported via Pattern B.
+   * sessionActiveSeconds MUST be Anthropic's own reported number
+   * (session.usage.active_seconds from the real Sessions API) — never
+   * computed locally, since Clarion has no way to independently know when
+   * a session was actually "running" vs "idle." sessionRuntimeCostUsd is
+   * derived from that real number, not estimated.
+   */
+  sessionActiveSeconds?: number;
+  sessionRuntimeCostUsd?: number;
+  /**
+   * Anthropic's real usage.speed field, read directly from the API
+   * response — never inferred. Only present in live mode, and even then
+   * usually undefined, since Clarion doesn't currently request fast mode
+   * (no speed: "fast" parameter, no fast-mode beta header sent). See
+   * lib/claude.ts for the fuller explanation.
+   */
+  speed?: "fast" | "standard";
 }
 
 export interface PipelineRequest {
@@ -149,4 +167,14 @@ export interface ReportRequest {
   response: string;
   inputTokens: number;
   outputTokens: number;
+  /**
+   * Optional. Only set this if you're running a Claude Managed Agents
+   * session — copy the value directly from your own session's
+   * usage.active_seconds field (from Anthropic's real Sessions API
+   * response). Do NOT compute this yourself by timing requests; Clarion
+   * has no way to verify a self-timed number is correct, and billing for
+   * "running" vs "idle" time only exists inside Anthropic's own session
+   * tracking.
+   */
+  sessionActiveSeconds?: number;
 }

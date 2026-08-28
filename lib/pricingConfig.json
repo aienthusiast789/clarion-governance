@@ -7,6 +7,10 @@
     "readMultiplier": 0.1,
     "note": "Multipliers apply to the base input rate. A 5-minute ephemeral cache write costs 1.25x normal input price; a cache read (hit) costs 0.1x — a 90% discount. Verify against the pricing source above, since cache pricing can change independently of base rates."
   },
+  "sessionRuntime": {
+    "perHourUsd": 0.08,
+    "note": "Claude Managed Agents session runtime, billed separately from tokens. Only meaningful when a client reports activeSeconds sourced directly from their own session's real usage.active_seconds field (see Anthropic's Sessions API) — never computed locally via timestamps, since Clarion has no session concept of its own and 'idle' vs 'running' time can't be inferred from outside."
+  },
   "rates": {
     "haiku": {
       "model": "claude-haiku-4-5-20251001",
