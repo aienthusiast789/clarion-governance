@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
-import { ReportRequest, PipelineEvent } from "@/lib/types";
+import { ReportRequest, PipelineEvent, GovernanceAction } from "@/lib/types";
 import { calculateCost, calculateSessionRuntimeCost } from "@/lib/pricing";
 import { scanForSensitiveData } from "@/lib/dlp";
 import { scanForDestructiveActions } from "@/lib/actionSafety";
 import { addEvent } from "@/lib/db";
 import { authenticate } from "@/lib/auth";
+import { resolveOrRegisterAgent } from "@/lib/agents";
+import { recordGovernanceEvent } from "@/lib/governanceEvents";
 
 /**
  * Pattern B, step 2 — the client made their own model call (using the
@@ -20,6 +22,12 @@ import { authenticate } from "@/lib/auth";
  * sessions — see the doc comment on ReportRequest for the sourcing
  * requirement (must be Anthropic's own reported number, never computed
  * locally).
+ *
+ * Phase 1: requestToken (if the client kept it from /api/check) is reused
+ * as the governance trace_id, so the check and the report correlate in
+ * the unified governance_events stream. If a client calls /api/report
+ * without ever calling /api/check first, a fresh trace_id is generated —
+ * this route still works standalone, same as before Phase 1.
  */
 export async function POST(req: NextRequest) {
   const auth = await authenticate(req);
@@ -46,6 +54,10 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  const agentId = body.agentId || "unnamed-agent";
+  const traceId = body.requestToken || randomUUID();
+  const agent = await resolveOrRegisterAgent(auth.clientId!, agentId);
+
   const tokenCostUsd = calculateCost(body.tier, body.inputTokens, body.outputTokens);
   const sessionRuntimeCostUsd =
     body.sessionActiveSeconds !== undefined ? calculateSessionRuntimeCost(body.sessionActiveSeconds) : undefined;
@@ -58,7 +70,7 @@ export async function POST(req: NextRequest) {
     id: randomUUID(),
     timestamp: new Date().toISOString(),
     clientId: auth.clientId!,
-    agentId: body.agentId || "unnamed-agent",
+    agentId,
     source: "custom_agent",
     originalPrompt: body.prompt,
     optimizedPrompt: body.prompt,
@@ -83,5 +95,27 @@ export async function POST(req: NextRequest) {
   };
 
   await addEvent(event);
+
+  const action: GovernanceAction = {
+    traceId,
+    timestamp: event.timestamp,
+    actor: auth.clientId!,
+    agentId,
+    environment: agent.environment,
+    actionType: "model_call",
+    modelId: body.model,
+    requestedCost: costUsd,
+  };
+  await recordGovernanceEvent({
+    traceId,
+    clientId: auth.clientId!,
+    agentId,
+    eventType: "model_call_completed",
+    action,
+    decision: "ALLOW",
+    findings: { dlpFlagCount: event.flags.length, actionFlagCount: actionFlags.length },
+    costUsd,
+  });
+
   return NextResponse.json({ status: "logged", event });
 }

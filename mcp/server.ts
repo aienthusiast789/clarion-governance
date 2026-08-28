@@ -9,8 +9,10 @@ import { routeRequest } from "../lib/router";
 import { scanForSensitiveData, FLAG_LABELS } from "../lib/dlp";
 import { calculateCost, MODEL_CONFIG } from "../lib/pricing";
 import { addEvent } from "../lib/db";
-import { PipelineEvent, ModelTier } from "../lib/types";
+import { PipelineEvent, ModelTier, GovernanceAction } from "../lib/types";
 import { randomUUID } from "crypto";
+import { resolveOrRegisterAgent } from "../lib/agents";
+import { recordGovernanceEvent } from "../lib/governanceEvents";
 
 /**
  * MCP integration path — for agents built on MCP-native tools (Claude
@@ -88,15 +90,27 @@ server.tool(
     outputTokens: z.number(),
   },
   async ({ agentId, tier, prompt, response, inputTokens, outputTokens }) => {
+    // Phase 1: resolve identity and record a governance event here too —
+    // this is the fix for a real gap flagged during analysis: MCP builds
+    // its own PipelineEvent inline rather than sharing route logic with
+    // Gateway/Pre-flight, so without this it would silently produce no
+    // governance_events at all, a real bypass of "same decision engine
+    // across every integration" (even though Phase 2's actual Policy
+    // Engine doesn't exist yet, the audit trail should already be
+    // complete across all three integrations from Phase 1 on).
+    const clientId = "mcp-local";
+    const traceId = randomUUID();
+    const agent = await resolveOrRegisterAgent(clientId, agentId);
+
     const costUsd = calculateCost(tier as ModelTier, inputTokens, outputTokens);
     const flags = [
       ...scanForSensitiveData(prompt, "prompt"),
       ...scanForSensitiveData(response, "response"),
     ];
     const event: PipelineEvent = {
-      id: randomUUID(),
+      id: traceId,
       timestamp: new Date().toISOString(),
-      clientId: "mcp-local",
+      clientId,
       agentId,
       source: "mcp",
       originalPrompt: prompt,
@@ -120,6 +134,28 @@ server.tool(
       latencyMs: 0,
     };
     await addEvent(event);
+
+    const action: GovernanceAction = {
+      traceId,
+      timestamp: event.timestamp,
+      actor: clientId,
+      agentId,
+      environment: agent.environment,
+      actionType: "model_call",
+      modelId: event.router.model,
+      requestedCost: costUsd,
+    };
+    await recordGovernanceEvent({
+      traceId,
+      clientId,
+      agentId,
+      eventType: "model_call_completed",
+      action,
+      decision: "ALLOW",
+      findings: { dlpFlagCount: flags.length },
+      costUsd,
+    });
+
     return {
       content: [
         { type: "text", text: `Logged. Cost: $${costUsd.toFixed(6)}. Flags: ${flags.length}. View at /dashboard.` },

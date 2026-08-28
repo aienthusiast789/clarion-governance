@@ -18,7 +18,9 @@ beforeEach(async () => {
   // TRUNCATE instead of re-creating tables — much faster across ~70 tests,
   // and RESTART IDENTITY / CASCADE keeps things clean between tests without
   // needing to re-run schema.sql each time.
-  await getPool().query("TRUNCATE events, api_keys, blocked_spawns, clarity_blocks RESTART IDENTITY CASCADE");
+  await getPool().query(
+    "TRUNCATE events, api_keys, blocked_spawns, clarity_blocks, agents, governance_events RESTART IDENTITY CASCADE"
+  );
 });
 
 afterAll(async () => {

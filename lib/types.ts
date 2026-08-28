@@ -180,3 +180,95 @@ export interface ReportRequest {
    */
   sessionActiveSeconds?: number;
 }
+
+// ============================================================
+// PHASE 1: Action schema + Agent Identity + GovernanceEvent
+// ============================================================
+
+export type AgentStatus = "active" | "suspended" | "retired";
+export type AgentEnvironment = "production" | "staging" | "development";
+
+/**
+ * A governed agent's identity. Auto-registered with safe defaults the
+ * first time an unrecognized agentId is seen (same "fall open for
+ * zero-config" convention used everywhere else in this project — API
+ * keys, the demo-client fallback), so nothing existing breaks. Phase 1
+ * only RESOLVES and RECORDS this; it does not yet enforce anything
+ * (unknown/suspended blocking, allowlists, budget limits) — that's the
+ * Policy Engine's job, Phase 2.
+ */
+export interface AgentRecord {
+  agentId: string;
+  clientId: string;
+  name: string;
+  ownerId: string | null;
+  environment: AgentEnvironment;
+  status: AgentStatus;
+  modelAllowlist: string[] | null;
+  toolAllowlist: string[] | null;
+  dataScopes: string[] | null;
+  canSpawn: boolean;
+  budgetLimitUsd: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Normalized action object, per the specification's recommended shape —
+ * built from the existing PipelineRequest/PipelineEvent at the point a
+ * request enters any integration (Gateway, Pre-flight, MCP), additively.
+ * This does not replace PipelineRequest/PipelineEvent; it's a parallel,
+ * governance-shaped view of the same request for the unified audit
+ * stream and (starting Phase 2) the Policy Engine.
+ */
+export interface GovernanceAction {
+  traceId: string;
+  parentTraceId?: string;
+  timestamp: string;
+  actor: string; // clientId — who authenticated the request
+  agentId: string;
+  userId?: string;
+  environment: AgentEnvironment;
+  actionType: "model_call" | "tool_call"; // only model_call exists until Phase 3
+  target?: string;
+  toolId?: string;
+  modelId?: string;
+  arguments?: Record<string, unknown>;
+  dataClasses?: string[];
+  destination?: string;
+  requestedCost?: number;
+  parentAgentId?: string;
+  policyContext?: Record<string, unknown>;
+}
+
+export type GovernanceDecision = "ALLOW" | "BLOCK" | "APPROVAL";
+
+export type GovernanceEventType =
+  | "identity_resolved"
+  | "model_call_completed"
+  | "clarity_block"
+  | "spawn_block"
+  | "preflight_check";
+
+/**
+ * One row in the unified governance_events table. decision/policyId/
+ * policyVersion are nullable in Phase 1 — there's no Policy Engine yet,
+ * so nothing produces a real ALLOW/BLOCK/APPROVAL decision with a policy
+ * behind it. The columns exist now specifically so Phase 2 only has to
+ * start POPULATING them, not add them and backfill.
+ */
+export interface GovernanceEventRecord {
+  eventId: string;
+  traceId: string;
+  parentTraceId: string | null;
+  clientId: string;
+  agentId: string;
+  eventType: GovernanceEventType;
+  action: GovernanceAction;
+  decision: GovernanceDecision | null;
+  policyId: string | null;
+  policyVersion: number | null;
+  findings: Record<string, unknown> | null;
+  costUsd: number | null;
+  timestamp: string;
+}

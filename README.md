@@ -194,6 +194,52 @@ Worth naming as a pattern, not just a one-off: any future "governance stage bloc
 returns early" feature needs to record that block somewhere itself — an early return, by
 definition, never reaches the code that logs a normal completed event.
 
+## Phase 1 of the governance spec — Action schema + Agent Identity + GovernanceEvent
+
+The first of six planned phases implementing `Clarion_MVP_Six_Features_Implementation_Spec.docx`,
+additive throughout — no existing table, route, or test was removed or altered in behavior.
+
+**Agent registry** (`lib/agents.ts`) — every request now resolves (or auto-registers, same
+"fall open for zero-config" convention as everywhere else in this project) a real agent
+identity: status, environment, and the allowlist/budget fields the spec describes.
+**Not yet enforced** — an unknown or suspended agent can still act; that's explicitly the
+Policy Engine's job, Phase 2, matching the spec's own IDENTITY-then-POLICY stage separation.
+
+**Unified governance event stream** (`lib/governanceEvents.ts`, `governance_events` table) —
+correlated by `trace_id`/`parent_trace_id` across all three integrations. Deliberately
+written **alongside**, not instead of, the existing `events`/`blocked_spawns`/`clarity_blocks`
+tables — migrating those is real, separate work with its own regression risk.
+
+**trace_id reuses existing correlators rather than inventing new ones**: the Gateway path
+uses each request's own event ID (already a real UUID on every `PipelineEvent`) as its trace
+ID, and a spawned subagent's existing `parentRequestId` becomes its `parent_trace_id` for
+free. Pattern B's existing `requestToken` — already returned by `/api/check` and echoed back
+to `/api/report` — now doubles as the trace ID linking those two calls. No parallel ID system.
+
+**MCP wired in too, not just the two HTTP routes** — closing a real gap flagged during
+analysis: MCP builds its own event inline rather than sharing route logic, and without
+explicit attention it would have silently bypassed the new audit trail entirely.
+
+**A real regression caught and fixed before this shipped**: the first schema draft typed
+`trace_id`/`parent_trace_id` as strict `UUID` columns. Six pre-existing tests immediately
+failed — several use a plain `"x"` placeholder as a `requestToken` when testing `/api/report`
+in isolation, which isn't valid UUID syntax. Fixed by typing those columns `TEXT`, matching
+how `blocked_spawns.root_request_id` already handles the same kind of client-supplied
+correlator. All 92 pre-existing tests pass again after the fix.
+
+**Minimal, deliberately unpolished UI** (`/governance`) — enough to see and verify what
+Phase 1 records; the full Trace Explorer (filters, search, export, retention, access control)
+is explicitly Phase 5's scope, not built prematurely here.
+
+Verified live against the real running app, not just the test suite: sent a real request
+through the Gateway, confirmed the governance event's trace ID matches the event ID exactly;
+ran a full Pattern B check→report round trip and confirmed both events share one trace ID by
+querying Postgres directly; sent a genuinely ambiguous request and confirmed the agent still
+gets registered even though the request itself was blocked.
+
+15 new tests (`test/lib/agents.test.ts`, `test/lib/governanceEvents.test.ts`,
+`test/api/phase1-governance.test.ts`), 107 total, all passing.
+
 ## Testing
 
 ```bash

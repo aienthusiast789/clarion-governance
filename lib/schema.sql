@@ -84,3 +84,64 @@ CREATE TABLE IF NOT EXISTS clarity_blocks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_clarity_blocks_client_id ON clarity_blocks(client_id);
+
+-- ============================================================
+-- PHASE 1: Action schema + Agent Identity + GovernanceEvent
+-- ============================================================
+-- Additive only — nothing above this line changes. The existing events /
+-- blocked_spawns / clarity_blocks tables keep working exactly as before;
+-- governance_events is a parallel, unified audit stream written alongside
+-- them, not a replacement. See lib/governanceEvents.ts for why parallel-
+-- write was chosen over migrating the existing tables outright.
+
+-- Agent registry. agentId was previously free text typed by whoever called
+-- the API — this gives it a real identity: owner, environment, lifecycle
+-- status, and (not yet enforced — that's the Policy Engine, Phase 2)
+-- allowlists, data scopes, spawn permission, and a budget limit.
+CREATE TABLE IF NOT EXISTS agents (
+  agent_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  owner_id TEXT,
+  environment TEXT NOT NULL DEFAULT 'production',
+  status TEXT NOT NULL DEFAULT 'active',
+  model_allowlist JSONB,
+  tool_allowlist JSONB,
+  data_scopes JSONB,
+  can_spawn BOOLEAN NOT NULL DEFAULT false,
+  budget_limit_usd DOUBLE PRECISION,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (client_id, agent_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agents_client_id ON agents(client_id);
+CREATE INDEX IF NOT EXISTS idx_agents_status ON agents(status);
+
+-- Unified governance event stream, correlated by trace_id/parent_trace_id
+-- across every integration (Gateway, Pre-flight, MCP) and every stage
+-- (identity resolution, policy decision — decision/policy_id/policy_version
+-- are nullable in Phase 1 since the Policy Engine doesn't exist until
+-- Phase 2, but the columns exist now so Phase 2 only needs to start
+-- populating them, not add them).
+CREATE TABLE IF NOT EXISTS governance_events (
+  event_id UUID PRIMARY KEY,
+  trace_id TEXT NOT NULL,
+  parent_trace_id TEXT,
+  client_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  action JSONB NOT NULL,
+  decision TEXT,
+  policy_id TEXT,
+  policy_version INTEGER,
+  findings JSONB,
+  cost_usd DOUBLE PRECISION,
+  timestamp TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_governance_events_trace_id ON governance_events(trace_id);
+CREATE INDEX IF NOT EXISTS idx_governance_events_client_id ON governance_events(client_id);
+CREATE INDEX IF NOT EXISTS idx_governance_events_agent_id ON governance_events(agent_id);
+CREATE INDEX IF NOT EXISTS idx_governance_events_timestamp ON governance_events(timestamp DESC);

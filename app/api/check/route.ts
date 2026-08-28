@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
-import { PreflightRequest, PreflightDecision } from "@/lib/types";
+import { PreflightRequest, PreflightDecision, GovernanceAction } from "@/lib/types";
 import { checkClarity } from "@/lib/clarity";
 import { optimizePrompt } from "@/lib/optimizer";
 import { routeRequest } from "@/lib/router";
 import { scanForSensitiveData } from "@/lib/dlp";
 import { authenticate } from "@/lib/auth";
+import { resolveOrRegisterAgent } from "@/lib/agents";
+import { recordGovernanceEvent } from "@/lib/governanceEvents";
 
 /**
  * Pattern B, step 1 — pre-flight check. The client keeps making their own
@@ -18,6 +20,11 @@ import { authenticate } from "@/lib/auth";
  * This is the integration pattern security-conscious clients actually
  * want: their AI traffic never leaves their own infrastructure, but they
  * still get governance decisions from a shared, auditable source.
+ *
+ * Phase 1: requestToken now doubles as the governance trace_id, linking
+ * this check to the /api/report call that follows it — the same
+ * "reuse an existing correlator instead of inventing a new one" choice
+ * made in the Gateway route.
  */
 export async function POST(req: NextRequest) {
   const auth = await authenticate(req);
@@ -30,6 +37,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "prompt is required" }, { status: 400 });
   }
 
+  const agentId = body.agentId || "unnamed-agent";
+  const traceId = randomUUID();
+  const agent = await resolveOrRegisterAgent(auth.clientId!, agentId);
+
+  const baseGovernanceAction = (): GovernanceAction => ({
+    traceId,
+    timestamp: new Date().toISOString(),
+    actor: auth.clientId!,
+    agentId,
+    environment: agent.environment,
+    actionType: "model_call",
+  });
+
   const promptFlags = scanForSensitiveData(body.prompt, "prompt");
 
   const clarity = body.skipClarity
@@ -37,12 +57,33 @@ export async function POST(req: NextRequest) {
     : await checkClarity(body.prompt, body.referenceContent);
 
   if (clarity.ambiguous) {
+    await recordGovernanceEvent({
+      traceId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "clarity_block",
+      action: baseGovernanceAction(),
+      decision: "BLOCK",
+      findings: { reason: clarity.reason, question: clarity.question },
+      costUsd: 0,
+    });
     const decision: PreflightDecision = { status: "clarification_needed", clarity, promptFlags };
     return NextResponse.json(decision);
   }
 
   const { optimized } = optimizePrompt(body.prompt);
   const router = routeRequest(optimized);
+
+  await recordGovernanceEvent({
+    traceId,
+    clientId: auth.clientId!,
+    agentId,
+    eventType: "preflight_check",
+    action: { ...baseGovernanceAction(), modelId: router.model },
+    decision: "ALLOW",
+    findings: { dlpFlagCount: promptFlags.length },
+    costUsd: 0, // no model call happened in this service — the client's own call, reported separately via /api/report, is where real cost is recorded
+  });
 
   const decision: PreflightDecision = {
     status: "proceed",
@@ -51,8 +92,9 @@ export async function POST(req: NextRequest) {
     router,
     promptFlags,
     // The client should send this exact token back in their /api/report
-    // call so the two requests can be linked in the audit trail.
-    requestToken: randomUUID(),
+    // call so the two requests can be linked in the audit trail — now
+    // also the governance trace_id for the same purpose.
+    requestToken: traceId,
   };
   return NextResponse.json(decision);
 }

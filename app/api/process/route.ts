@@ -13,6 +13,9 @@ import { addBlockedSpawn } from "@/lib/blockedSpawns";
 import { addClarityBlock } from "@/lib/clarityBlocks";
 import { authenticate } from "@/lib/auth";
 import { resolveSubagentContext } from "@/lib/subagentGovernor";
+import { resolveOrRegisterAgent } from "@/lib/agents";
+import { recordGovernanceEvent } from "@/lib/governanceEvents";
+import { GovernanceAction } from "@/lib/types";
 
 /** Only Sonnet/Opus tiers document effort support; Haiku doesn't, so never send it there. */
 function effortForTier(tier: string, effort: EffortLevel): EffortLevel | undefined {
@@ -51,6 +54,28 @@ export async function POST(req: NextRequest) {
   const agentId = body.agentId || "unnamed-agent";
   const source = body.source || "custom_agent";
 
+  // Phase 1: trace_id and agent identity resolution. Reusing the existing
+  // event-id/parentRequestId mechanism as the trace correlator rather than
+  // inventing a parallel ID system — a spawned request's parentRequestId
+  // already IS its parent's trace_id, since every PipelineEvent has always
+  // had a randomUUID() id. Generating it here (once) instead of separately
+  // inside each branch below means the same id is used consistently as
+  // both the eventual PipelineEvent.id and the governance trace_id.
+  const traceId = randomUUID();
+  const agent = await resolveOrRegisterAgent(auth.clientId!, agentId);
+
+  function baseGovernanceAction(): GovernanceAction {
+    return {
+      traceId,
+      parentTraceId: body.parentRequestId,
+      timestamp: new Date().toISOString(),
+      actor: auth.clientId!,
+      agentId,
+      environment: agent.environment,
+      actionType: "model_call",
+    };
+  }
+
   // Stage 0: subagent-tree governance — block BEFORE spending any tokens, same principle as the clarity check.
   const subagentResolution = await resolveSubagentContext(body, auth.clientId!);
   if (!subagentResolution.allowed) {
@@ -60,6 +85,17 @@ export async function POST(req: NextRequest) {
     // dashboard's "subagent spawns blocked" stat could never read
     // anything but zero, no matter how many spawns actually got blocked.
     await addBlockedSpawn({ clientId: auth.clientId!, agentId, info: subagentResolution.info });
+    await recordGovernanceEvent({
+      traceId,
+      parentTraceId: body.parentRequestId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "spawn_block",
+      action: baseGovernanceAction(),
+      decision: "BLOCK",
+      findings: { blockReason: subagentResolution.info.blockReason },
+      costUsd: 0,
+    });
     return NextResponse.json({
       status: "spawn_blocked",
       subagent: subagentResolution.info,
@@ -84,6 +120,17 @@ export async function POST(req: NextRequest) {
       prompt: body.prompt,
       reason: clarity.reason ?? "Ambiguous (no reason recorded)",
       question: clarity.question,
+    });
+    await recordGovernanceEvent({
+      traceId,
+      parentTraceId: body.parentRequestId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "clarity_block",
+      action: baseGovernanceAction(),
+      decision: "BLOCK",
+      findings: { reason: clarity.reason, question: clarity.question },
+      costUsd: 0,
     });
     return NextResponse.json({ status: "clarification_needed", clarity, flags: promptFlags });
   }
@@ -111,7 +158,7 @@ export async function POST(req: NextRequest) {
     const actionFlags = scanForDestructiveActions(result.text, "response");
 
     event = {
-      id: randomUUID(),
+      id: traceId,
       timestamp: new Date().toISOString(),
       clientId: auth.clientId!,
       agentId,
@@ -141,6 +188,17 @@ export async function POST(req: NextRequest) {
       subagent: subagentResolution.info,
       ...(result.speed !== undefined ? { speed: result.speed } : {}),
     };
+    await recordGovernanceEvent({
+      traceId,
+      parentTraceId: body.parentRequestId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "model_call_completed",
+      action: { ...baseGovernanceAction(), modelId: decision.model, requestedCost: breakdown.totalCost },
+      decision: "ALLOW",
+      findings: { dlpFlagCount: event.flags.length, actionFlagCount: actionFlags.length },
+      costUsd: breakdown.totalCost,
+    });
   } else {
     // --- Plain optimizer path ---
     const { optimized } = optimizePrompt(body.prompt);
@@ -159,7 +217,7 @@ export async function POST(req: NextRequest) {
     const actionFlags = scanForDestructiveActions(result.text, "response");
 
     event = {
-      id: randomUUID(),
+      id: traceId,
       timestamp: new Date().toISOString(),
       clientId: auth.clientId!,
       agentId,
@@ -179,6 +237,17 @@ export async function POST(req: NextRequest) {
       subagent: subagentResolution.info,
       ...(result.speed !== undefined ? { speed: result.speed } : {}),
     };
+    await recordGovernanceEvent({
+      traceId,
+      parentTraceId: body.parentRequestId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "model_call_completed",
+      action: { ...baseGovernanceAction(), modelId: decision.model, requestedCost: costUsd },
+      decision: "ALLOW",
+      findings: { dlpFlagCount: event.flags.length, actionFlagCount: actionFlags.length },
+      costUsd,
+    });
   }
 
   await addEvent(event);
