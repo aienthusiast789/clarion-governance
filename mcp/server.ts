@@ -7,12 +7,13 @@ import { checkClarity } from "../lib/clarity";
 import { optimizePrompt } from "../lib/optimizer";
 import { routeRequest } from "../lib/router";
 import { scanForSensitiveData, FLAG_LABELS } from "../lib/dlp";
-import { calculateCost, MODEL_CONFIG } from "../lib/pricing";
+import { calculateCost, MODEL_CONFIG, estimateTokens } from "../lib/pricing";
 import { addEvent } from "../lib/db";
 import { PipelineEvent, ModelTier, GovernanceAction } from "../lib/types";
 import { randomUUID } from "crypto";
 import { resolveOrRegisterAgent } from "../lib/agents";
 import { recordGovernanceEvent } from "../lib/governanceEvents";
+import { evaluatePolicyEngine } from "../lib/policyEngine";
 
 /**
  * MCP integration path — for agents built on MCP-native tools (Claude
@@ -59,6 +60,41 @@ server.tool(
         { type: "text", text: JSON.stringify({ ...decision, optimizedPrompt: optimized }, null, 2) },
       ],
     };
+  }
+);
+
+server.tool(
+  "evaluate_policy",
+  "Evaluate governance policy for an intended action BEFORE taking it — the same decision engine used by the Gateway and Pre-flight HTTP routes, exposed as an MCP tool so MCP-native agents get identical governance rather than being left out of it. Returns ALLOW, BLOCK, or APPROVAL, with the matched rule and reason.",
+  {
+    agentId: z.string().describe("Identifier for the calling agent"),
+    prompt: z.string().describe("The request being evaluated"),
+    environment: z.enum(["production", "staging", "development"]).default("production"),
+  },
+  async ({ agentId, prompt, environment }) => {
+    const clientId = "mcp-local";
+    const agent = await resolveOrRegisterAgent(clientId, agentId);
+    const { optimized } = optimizePrompt(prompt);
+    const router = routeRequest(optimized);
+    const estimatedCost = calculateCost(router.tier, estimateTokens(prompt), 1024);
+    const dlpFlags = scanForSensitiveData(prompt, "prompt");
+
+    const action = {
+      traceId: randomUUID(),
+      timestamp: new Date().toISOString(),
+      actor: clientId,
+      agentId,
+      environment,
+      actionType: "model_call" as const,
+      modelId: router.model,
+      requestedCost: estimatedCost,
+    };
+    const result = await evaluatePolicyEngine(action, {
+      agentStatus: agent.status,
+      dlpFlagCount: dlpFlags.length,
+    });
+
+    return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   }
 );
 

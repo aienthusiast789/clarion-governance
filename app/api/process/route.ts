@@ -15,7 +15,9 @@ import { authenticate } from "@/lib/auth";
 import { resolveSubagentContext } from "@/lib/subagentGovernor";
 import { resolveOrRegisterAgent } from "@/lib/agents";
 import { recordGovernanceEvent } from "@/lib/governanceEvents";
+import { evaluatePolicyEngine } from "@/lib/policyEngine";
 import { GovernanceAction } from "@/lib/types";
+import { estimateTokens } from "@/lib/pricing";
 
 /** Only Sonnet/Opus tiers document effort support; Haiku doesn't, so never send it there. */
 function effortForTier(tier: string, effort: EffortLevel): EffortLevel | undefined {
@@ -133,6 +135,44 @@ export async function POST(req: NextRequest) {
       costUsd: 0,
     });
     return NextResponse.json({ status: "clarification_needed", clarity, flags: promptFlags });
+  }
+
+  // Phase 2: Policy Engine — evaluated right before the model call, after
+  // the existing subagent/clarity gates (left completely untouched above)
+  // so their tested behavior doesn't change. Uses a WORST-CASE pre-call
+  // cost estimate (real token counts aren't known until after the model
+  // responds) — the only honest way to enforce a cost policy BEFORE the
+  // side effect it's meant to prevent, rather than after the money's
+  // already spent. The real, exact cost is still what gets logged on the
+  // completed event afterward; this estimate exists purely so a
+  // cost-based policy has something to evaluate against in time to act.
+  const preCallTier = routeRequest(body.prompt);
+  const estimatedCost = calculateCost(preCallTier.tier, estimateTokens(body.prompt), 1024);
+  const policyAction: GovernanceAction = { ...baseGovernanceAction(), modelId: preCallTier.model, requestedCost: estimatedCost };
+  const policyResult = await evaluatePolicyEngine(policyAction, {
+    agentStatus: agent.status,
+    dlpFlagCount: promptFlags.length,
+    clarityAmbiguous: false,
+  });
+
+  if (policyResult.decision === "BLOCK" || policyResult.decision === "APPROVAL") {
+    await recordGovernanceEvent({
+      traceId,
+      parentTraceId: body.parentRequestId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "model_call_completed", // no model call actually happened — the type describes what this event WOULD have been, consistent with how clarity/spawn blocks are recorded
+      action: policyAction,
+      decision: policyResult.decision,
+      policyId: policyResult.policyId ?? undefined,
+      policyVersion: policyResult.policyVersion ?? undefined,
+      findings: { reason: policyResult.reason, matchedRules: policyResult.matchedRules, riskFlags: policyResult.riskFlags },
+      costUsd: 0,
+    });
+    return NextResponse.json({
+      status: policyResult.decision === "BLOCK" ? "policy_blocked" : "approval_required",
+      policy: policyResult,
+    });
   }
 
   let event: PipelineEvent;

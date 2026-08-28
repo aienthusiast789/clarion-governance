@@ -240,6 +240,50 @@ gets registered even though the request itself was blocked.
 15 new tests (`test/lib/agents.test.ts`, `test/lib/governanceEvents.test.ts`,
 `test/api/phase1-governance.test.ts`), 107 total, all passing.
 
+## Phase 2 of the governance spec — Policy Engine
+
+`lib/policyEngine.ts` — one deterministic evaluator, called identically by the Gateway,
+Pre-flight, and MCP (a new `evaluate_policy` MCP tool, alongside the existing ones) — no
+separate decision logic per integration. Policies are versioned by creating a new row per
+version, never mutated in place, so a governance_event recorded today permanently references
+the exact immutable policy version that produced its decision, even after the policy has
+since changed.
+
+**Precedence** (matches the spec's stated business rules exactly): any matching BLOCK rule
+wins outright; else any matching APPROVAL rule wins; else any matching ALLOW rule wins; else,
+only if some relevant policy explicitly opted into `defaultDeny`, BLOCK — otherwise ALLOW.
+
+**A real design bug caught before this ever touched the pipeline**: the first version made
+"no rule matched" implicitly deny by default for *any* policy. That meant creating one narrow
+policy — e.g. "cost > $1 → APPROVAL" — would have silently blocked every unrelated cheap
+request too, the instant it existed. Caught via 19 hand-written test cases run against an
+isolated prototype *before* writing the real module, including the specific case that exposed
+it: "a cheap request must not be blocked by an unrelated narrow policy." Fixed by making
+default-deny an explicit per-policy opt-in (`PolicyRecord.defaultDeny`) rather than an
+implicit global behavior — re-verified against the real, Postgres-backed module afterward,
+not just the prototype.
+
+**Enforcement is genuinely pre-execution**, using a worst-case pre-call cost estimate (real
+token counts aren't known until after the model responds) — the only honest way to gate a
+cost policy *before* the spend it's meant to prevent. Verified live, not just in tests: a real
+policy ("cost > $0.001 → APPROVAL") created via the API, dry-run tested first (correctly
+predicted APPROVAL with zero side effects), then a real Gateway request against that same
+policy — confirmed via a direct Postgres query that the resulting governance event shows
+`cost_usd: 0`, proving no model was actually called before the block took effect.
+
+**Dry-run** (`/api/policies/dry-run`) runs the identical evaluator with zero side effects — no
+governance event, nothing actually enforced — satisfying the spec's "rules must be testable
+before activation" requirement.
+
+Minimal admin-gated UI at `/policies` (list, single-rule policy creation, dry-run tester) —
+kept out of the main nav, same as `/settings/keys`, since there's no real per-user role system
+yet to gate nav-level visibility properly; both are configuration tools, not read-only pages
+like `/governance`.
+
+14 new tests (11 for the evaluator itself, 3 proving the real wiring), 121 total, all passing
+— including a full run with zero policies configured, confirming Phase 2 changes nothing about
+existing behavior until a policy is actually created.
+
 ## Testing
 
 ```bash

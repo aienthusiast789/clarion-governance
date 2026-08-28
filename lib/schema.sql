@@ -145,3 +145,52 @@ CREATE INDEX IF NOT EXISTS idx_governance_events_trace_id ON governance_events(t
 CREATE INDEX IF NOT EXISTS idx_governance_events_client_id ON governance_events(client_id);
 CREATE INDEX IF NOT EXISTS idx_governance_events_agent_id ON governance_events(agent_id);
 CREATE INDEX IF NOT EXISTS idx_governance_events_timestamp ON governance_events(timestamp DESC);
+
+-- ============================================================
+-- PHASE 2: Policy Engine
+-- ============================================================
+-- Policies are versioned by creating a NEW row per version, never
+-- updating an existing one in place — this is what lets a historical
+-- governance_event permanently reference the exact immutable policy
+-- version that produced its decision (spec rule 13), rather than a
+-- version number pointing at a policy that's since silently changed
+-- underneath it. `policy_id` is a stable slug shared across a policy's
+-- versions; `id` is the unique key for one specific version row.
+CREATE TABLE IF NOT EXISTS policies (
+  id UUID PRIMARY KEY,
+  policy_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'global',
+  version INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'active',
+  priority INTEGER NOT NULL DEFAULT 0,
+  -- Explicit opt-in for "protected scope, deny by default when nothing
+  -- matches" (spec business rule). Defaults to false: a narrow policy
+  -- that only exists to flag one condition (e.g. "cost > $1 -> APPROVAL")
+  -- must not silently deny every request it doesn't happen to match —
+  -- see lib/policyEngine.ts for the real-world case this caught during
+  -- design (a demo policy would have blocked all normal cheap requests).
+  default_deny BOOLEAN NOT NULL DEFAULT false,
+  created_by TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_policies_policy_id ON policies(policy_id);
+CREATE INDEX IF NOT EXISTS idx_policies_scope_status ON policies(scope, status);
+
+-- One row per rule, belonging to a specific (policy_id, version) pair —
+-- rules don't get their own independent versioning; they version along
+-- with the policy they belong to, since a rule change IS a policy change.
+CREATE TABLE IF NOT EXISTS policy_rules (
+  rule_id UUID PRIMARY KEY,
+  policy_id TEXT NOT NULL,
+  policy_version INTEGER NOT NULL,
+  condition JSONB NOT NULL,
+  decision TEXT NOT NULL,
+  priority INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL,
+  enabled BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_policy_rules_policy ON policy_rules(policy_id, policy_version);

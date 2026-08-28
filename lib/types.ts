@@ -150,13 +150,15 @@ export interface PreflightRequest {
 }
 
 export interface PreflightDecision {
-  status: "proceed" | "clarification_needed";
+  status: "proceed" | "clarification_needed" | "policy_blocked" | "approval_required";
   clarity: ClarityResult;
   optimizedPrompt?: string;
   router?: RouterDecision;
   promptFlags?: DlpFlag[];
   /** Echoed back so the client includes it unchanged in their /api/report call, keeping the two calls linked. */
   requestToken?: string;
+  /** Present only when status is policy_blocked or approval_required. */
+  policy?: PolicyDecisionResult;
 }
 
 /** Pattern B, step 2: client reports back what actually happened after making their own model call. */
@@ -271,4 +273,83 @@ export interface GovernanceEventRecord {
   findings: Record<string, unknown> | null;
   costUsd: number | null;
   timestamp: string;
+}
+
+// ============================================================
+// PHASE 2: Policy Engine
+// ============================================================
+
+export type PolicyStatus = "active" | "draft" | "archived";
+
+export interface PolicyRecord {
+  id: string; // unique per version row
+  policyId: string; // stable slug shared across versions
+  name: string;
+  scope: string; // 'global' matches every action; anything else matches only that action's environment
+  version: number;
+  status: PolicyStatus;
+  priority: number;
+  /** Explicit opt-in: only a policy with this set to true contributes a default-BLOCK when none of its rules match. See lib/policyEngine.ts for why this can't be implicit. */
+  defaultDeny: boolean;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/**
+ * A single condition, e.g. { field: "requestedCost", op: "gt", value: 1.0 }.
+ * `field` reads a value off either the GovernanceAction or the evaluation
+ * context (dlpFlagCount, agentStatus, clarityAmbiguous — see
+ * lib/policyEngine.ts) via one flat lookup, deliberately not a nested
+ * path language — this is a small, auditable rule engine, not a general
+ * expression evaluator, on purpose.
+ */
+export type ConditionOperator = "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "in" | "contains";
+
+export interface PolicyCondition {
+  field: string;
+  op: ConditionOperator;
+  value: string | number | boolean | (string | number)[];
+}
+
+export interface PolicyRuleRecord {
+  ruleId: string;
+  policyId: string;
+  policyVersion: number;
+  /** ALL conditions must match (AND semantics) for this rule to apply. */
+  conditions: PolicyCondition[];
+  decision: GovernanceDecision;
+  priority: number;
+  reason: string;
+  enabled: boolean;
+}
+
+export interface MatchedRule {
+  ruleId: string;
+  policyId: string;
+  policyVersion: number;
+  decision: GovernanceDecision;
+  reason: string;
+}
+
+/**
+ * What the evaluator returns. policyId/policyVersion are the HIGHEST-
+ * precedence policy that contributed to the final decision (there can be
+ * several matching policies; the one whose rule determined the outcome is
+ * the one recorded) — null when no policy applied at all (default-allow,
+ * zero-config case).
+ */
+export interface PolicyDecisionResult {
+  decision: GovernanceDecision;
+  policyId: string | null;
+  policyVersion: number | null;
+  matchedRules: MatchedRule[];
+  reason: string;
+  riskFlags: string[];
+}
+
+/** Context beyond the GovernanceAction itself that rules can reference — signals from stages that already ran (DLP, identity, clarity). */
+export interface PolicyEvaluationContext {
+  agentStatus?: AgentStatus;
+  dlpFlagCount?: number;
+  clarityAmbiguous?: boolean;
 }

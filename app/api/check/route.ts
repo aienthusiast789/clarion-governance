@@ -8,6 +8,8 @@ import { scanForSensitiveData } from "@/lib/dlp";
 import { authenticate } from "@/lib/auth";
 import { resolveOrRegisterAgent } from "@/lib/agents";
 import { recordGovernanceEvent } from "@/lib/governanceEvents";
+import { evaluatePolicyEngine } from "@/lib/policyEngine";
+import { calculateCost, estimateTokens } from "@/lib/pricing";
 
 /**
  * Pattern B, step 1 — pre-flight check. The client keeps making their own
@@ -73,6 +75,40 @@ export async function POST(req: NextRequest) {
 
   const { optimized } = optimizePrompt(body.prompt);
   const router = routeRequest(optimized);
+
+  // Phase 2: same evaluatePolicyEngine as the Gateway — one decision
+  // engine, not a separate one per integration (spec rule 9). Pattern B's
+  // "external side effect" is the client's own upcoming model call, so
+  // this is enforced here, before /api/check tells them to proceed —
+  // exactly the same "before, not after" principle as the Gateway.
+  const estimatedCost = calculateCost(router.tier, estimateTokens(body.prompt), 1024);
+  const policyAction = { ...baseGovernanceAction(), modelId: router.model, requestedCost: estimatedCost };
+  const policyResult = await evaluatePolicyEngine(policyAction, {
+    agentStatus: agent.status,
+    dlpFlagCount: promptFlags.length,
+    clarityAmbiguous: false,
+  });
+
+  if (policyResult.decision === "BLOCK" || policyResult.decision === "APPROVAL") {
+    await recordGovernanceEvent({
+      traceId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "preflight_check",
+      action: policyAction,
+      decision: policyResult.decision,
+      policyId: policyResult.policyId ?? undefined,
+      policyVersion: policyResult.policyVersion ?? undefined,
+      findings: { reason: policyResult.reason, matchedRules: policyResult.matchedRules },
+      costUsd: 0,
+    });
+    const decision: PreflightDecision = {
+      status: policyResult.decision === "BLOCK" ? "policy_blocked" : "approval_required",
+      clarity,
+      policy: policyResult,
+    };
+    return NextResponse.json(decision);
+  }
 
   await recordGovernanceEvent({
     traceId,
