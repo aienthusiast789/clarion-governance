@@ -10,7 +10,12 @@ describe("Pattern B full flow: /api/check -> client's own model call -> /api/rep
     const checkRes = await checkPOST(
       postRequest("/api/check", {
         agentId: "pattern-b-flow-test",
-        prompt: "Rewrite this email to sound more professional and concise, preserving the Friday deadline",
+        // Not "rewrite this email..." — that example was replaced after
+        // the missing-content clarity checks were added, since it's
+        // exactly the pattern those checks now correctly flag (an
+        // instruction to rewrite an email with no email content attached).
+        // This prompt is long, specific, and self-contained instead.
+        prompt: "Write a three-sentence product description for a stainless steel water bottle that keeps drinks cold for 24 hours",
       })
     );
     const checkData = await checkRes.json();
@@ -20,7 +25,7 @@ describe("Pattern B full flow: /api/check -> client's own model call -> /api/rep
     // Step 2: client makes their OWN model call here (simulated — this is
     // exactly the point of Pattern B, the client's model traffic never
     // touches this service). We fabricate a plausible response and token count.
-    const simulatedResponse = "Hi team, the report is on track for Friday. Let me know if anything changes.";
+    const simulatedResponse = "The Everflow 24oz bottle keeps drinks cold for a full 24 hours with double-wall vacuum insulation. Its brushed stainless steel body resists dents and scratches. A leak-proof lid makes it safe for any bag.";
     const simulatedInputTokens = 42;
     const simulatedOutputTokens = 18;
 

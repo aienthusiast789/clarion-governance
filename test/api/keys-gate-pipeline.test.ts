@@ -12,7 +12,7 @@ describe("Generated keys actually gate the real pipeline (not just the key-manag
     const checkRes = await checkPOST(
       postRequest(
         "/api/check",
-        { agentId: "a1", prompt: "Rewrite this email to sound professional and concise" },
+        { agentId: "a1", prompt: "Write a three-sentence product description for a stainless steel water bottle that keeps drinks cold for 24 hours" },
         { "x-api-key": rawKey }
       )
     );

@@ -145,6 +145,8 @@ export interface PreflightRequest {
   agentId: string;
   prompt: string;
   skipClarity?: boolean;
+  /** Same purpose as PipelineRequest.referenceContent — lets the clarity check tell "attachment referenced but nothing provided" apart from "attachment genuinely present." */
+  referenceContent?: string;
 }
 
 export interface PreflightDecision {

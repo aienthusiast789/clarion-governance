@@ -144,6 +144,32 @@ precise about which is which:
 | Batch API discount | *(no response field — determined by which endpoint you call)* | Not applicable; nothing to read |
 | Long context pricing | *(no response field — no separate tier for the models used here)* | Not applicable; Sonnet 5 and Opus 4.8 bill the full 1M-token window at one flat rate |
 
+## Missing-content clarity checks
+
+Three more deterministic checks in `lib/clarity.ts`, closing a related gap: a prompt can
+reference content that was never actually provided — "summarize the attached document"
+with nothing uploaded, "review this code" with no code anywhere, "rewrite this email" with
+no email text. Each burns a real model call before the model itself has to ask what you
+meant, exactly the failure the clarity stage exists to prevent.
+
+**A real false-positive bug caught and fixed before shipping**: the first version of the
+attachment check used a raw word-count threshold ("block if under 30 words"), and
+incorrectly blocked a 29-word prompt that had real content pasted inline — landing one word
+under an arbitrary cutoff was enough to trigger it. Replaced with a structural check (a
+colon or quotes followed by substantial text) that doesn't degrade near a magic number.
+
+**Three pre-existing tests broke when this shipped, and that was a real, not a false,
+signal**: several older tests used "rewrite this email to sound professional" as their
+example "clearly fine" prompt — written before this feature existed. That's exactly the
+pattern the new email check correctly flags (an instruction to rewrite an email with no
+email content attached). Fixed by updating those tests' example prompts, not by weakening
+the new check — the old tests were relying on an example that, in hindsight, was itself
+ambiguous.
+
+Also stress-tested against real false-positive risks before shipping: "the code of
+conduct," "QR code," "bar code," "zip code," and "dress code" all correctly do NOT trigger
+the code-review check, despite containing the word "code."
+
 ## Testing
 
 ```bash

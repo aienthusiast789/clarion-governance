@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, Fragment } from "react";
 import {
   BarChart,
   Bar,
@@ -14,7 +14,7 @@ import {
 import { PipelineEvent } from "@/lib/types";
 import { StatCard } from "@/components/StatCard";
 import { Badge, tierTone } from "@/components/Badge";
-import { MODEL_CONFIG } from "@/lib/pricing";
+import { MODEL_CONFIG, calculateCostWithCache } from "@/lib/pricing";
 import { FLAG_LABELS } from "@/lib/dlp";
 
 interface Stats {
@@ -35,6 +35,7 @@ export default function Dashboard() {
   const [events, setEvents] = useState<PipelineEvent[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   useEffect(() => {
     fetch("/api/events")
@@ -158,43 +159,111 @@ export default function Dashboard() {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-y border-line text-ink-faint text-xs font-mono uppercase tracking-wide">
+              <th className="text-left px-5 py-2 font-medium w-6"></th>
               <th className="text-left px-5 py-2 font-medium">Time</th>
               <th className="text-left px-5 py-2 font-medium">Agent</th>
               <th className="text-left px-5 py-2 font-medium">Model</th>
-              <th className="text-left px-5 py-2 font-medium">Tokens</th>
+              <th className="text-left px-5 py-2 font-medium">Input / Output</th>
               <th className="text-left px-5 py-2 font-medium">Cost</th>
               <th className="text-left px-5 py-2 font-medium">Flags</th>
             </tr>
           </thead>
           <tbody>
-            {events.slice(0, 20).map((e) => (
-              <tr key={e.id} className="border-b border-line last:border-0">
-                <td className="px-5 py-2.5 text-ink-faint text-xs font-mono">
-                  {new Date(e.timestamp).toLocaleTimeString()}
-                </td>
-                <td className="px-5 py-2.5 text-ink font-mono text-xs">{e.agentId}</td>
-                <td className="px-5 py-2.5">
-                  <Badge tone={tierTone(e.router.tier)}>{MODEL_CONFIG[e.router.tier].label}</Badge>
-                </td>
-                <td className="px-5 py-2.5 text-ink-dim text-xs font-mono">
-                  {(e.inputTokens + e.outputTokens).toLocaleString()}
-                </td>
-                <td className="px-5 py-2.5 text-ink-dim text-xs font-mono">${e.costUsd.toFixed(6)}</td>
-                <td className="px-5 py-2.5">
-                  {e.flags.length > 0 ? (
-                    <div className="flex gap-1 flex-wrap">
-                      {e.flags.map((f, i) => (
-                        <Badge key={i} tone="risk">
-                          {FLAG_LABELS[f.category]}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-ink-faint text-xs">—</span>
+            {events.slice(0, 20).map((e) => {
+              const isExpanded = expandedId === e.id;
+              const breakdown = e.cache
+                ? calculateCostWithCache(e.router.tier, e.cache.freshInputTokens, e.cache.cacheWriteTokens, e.cache.cacheReadTokens, e.outputTokens)
+                : null;
+              return (
+                <Fragment key={e.id}>
+                  <tr
+                    onClick={() => setExpandedId(isExpanded ? null : e.id)}
+                    className="border-b border-line last:border-0 cursor-pointer hover:bg-elevated transition-colors"
+                  >
+                    <td className="px-5 py-2.5 text-ink-faint text-xs">{isExpanded ? "▾" : "▸"}</td>
+                    <td className="px-5 py-2.5 text-ink-faint text-xs font-mono">
+                      {new Date(e.timestamp).toLocaleTimeString()}
+                    </td>
+                    <td className="px-5 py-2.5 text-ink font-mono text-xs">{e.agentId}</td>
+                    <td className="px-5 py-2.5">
+                      <Badge tone={tierTone(e.router.tier)}>{MODEL_CONFIG[e.router.tier].label}</Badge>
+                    </td>
+                    <td className="px-5 py-2.5 text-ink-dim text-xs font-mono">
+                      {e.inputTokens.toLocaleString()} in / {e.outputTokens.toLocaleString()} out
+                    </td>
+                    <td className="px-5 py-2.5 text-ink-dim text-xs font-mono">${e.costUsd.toFixed(6)}</td>
+                    <td className="px-5 py-2.5">
+                      {e.flags.length > 0 ? (
+                        <div className="flex gap-1 flex-wrap">
+                          {e.flags.map((f, i) => (
+                            <Badge key={i} tone="risk">
+                              {FLAG_LABELS[f.category]}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-ink-faint text-xs">—</span>
+                      )}
+                    </td>
+                  </tr>
+                  {isExpanded && (
+                    <tr className="bg-elevated border-b border-line">
+                      <td colSpan={7} className="px-5 py-4">
+                        <div className="grid grid-cols-4 gap-6 font-mono text-xs">
+                          {breakdown ? (
+                            <>
+                              <div>
+                                <p className="text-ink-faint uppercase tracking-wide mb-1">Fresh input</p>
+                                <p className="text-ink">{e.cache!.freshInputTokens.toLocaleString()} tok — ${breakdown.freshInputCost.toFixed(6)}</p>
+                              </div>
+                              <div>
+                                <p className="text-ink-faint uppercase tracking-wide mb-1">Cache write (1.25x)</p>
+                                <p className="text-ink">{e.cache!.cacheWriteTokens.toLocaleString()} tok — ${breakdown.cacheWriteCost.toFixed(6)}</p>
+                              </div>
+                              <div>
+                                <p className="text-ink-faint uppercase tracking-wide mb-1">Cache read (0.1x)</p>
+                                <p className="text-safe">{e.cache!.cacheReadTokens.toLocaleString()} tok — ${breakdown.cacheReadCost.toFixed(6)}</p>
+                              </div>
+                              <div>
+                                <p className="text-ink-faint uppercase tracking-wide mb-1">Output</p>
+                                <p className="text-ink">{e.outputTokens.toLocaleString()} tok — ${breakdown.outputCost.toFixed(6)}</p>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div>
+                                <p className="text-ink-faint uppercase tracking-wide mb-1">Input</p>
+                                <p className="text-ink">{e.inputTokens.toLocaleString()} tok</p>
+                              </div>
+                              <div>
+                                <p className="text-ink-faint uppercase tracking-wide mb-1">Output</p>
+                                <p className="text-ink">{e.outputTokens.toLocaleString()} tok</p>
+                              </div>
+                              <div className="col-span-2">
+                                <p className="text-ink-faint uppercase tracking-wide mb-1">Caching</p>
+                                <p className="text-ink-faint">Not used on this request</p>
+                              </div>
+                            </>
+                          )}
+                          {e.sessionActiveSeconds !== undefined && (
+                            <div>
+                              <p className="text-ink-faint uppercase tracking-wide mb-1">Session runtime</p>
+                              <p className="text-ink">{e.sessionActiveSeconds.toLocaleString()}s — ${(e.sessionRuntimeCostUsd ?? 0).toFixed(6)}</p>
+                            </div>
+                          )}
+                          {e.speed && (
+                            <div>
+                              <p className="text-ink-faint uppercase tracking-wide mb-1">Speed</p>
+                              <p className="text-ink">{e.speed}</p>
+                            </div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
                   )}
-                </td>
-              </tr>
-            ))}
+                </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>

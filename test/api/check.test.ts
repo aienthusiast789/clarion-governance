@@ -22,7 +22,10 @@ describe("POST /api/check (Pattern B, step 1)", () => {
     const res = await POST(
       postRequest("/api/check", {
         agentId: "a1",
-        prompt: "Rewrite this email to sound more professional and concise, keeping the Friday deadline",
+        // Not "rewrite this email..." — replaced after the missing-content
+        // clarity checks were added, since that phrasing (with no email
+        // content attached) is exactly what those checks now correctly flag.
+        prompt: "Write a three-sentence product description for a stainless steel water bottle that keeps drinks cold for 24 hours",
       })
     );
     const data = await res.json();

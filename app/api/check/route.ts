@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
 
   const clarity = body.skipClarity
     ? { ambiguous: false, reason: "Clarification already provided by caller" }
-    : await checkClarity(body.prompt);
+    : await checkClarity(body.prompt, body.referenceContent);
 
   if (clarity.ambiguous) {
     const decision: PreflightDecision = { status: "clarification_needed", clarity, promptFlags };
