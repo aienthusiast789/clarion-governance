@@ -10,6 +10,7 @@ import { scanForSensitiveData } from "@/lib/dlp";
 import { scanForDestructiveActions } from "@/lib/actionSafety";
 import { addEvent } from "@/lib/db";
 import { addBlockedSpawn } from "@/lib/blockedSpawns";
+import { addClarityBlock } from "@/lib/clarityBlocks";
 import { authenticate } from "@/lib/auth";
 import { resolveSubagentContext } from "@/lib/subagentGovernor";
 
@@ -72,6 +73,18 @@ export async function POST(req: NextRequest) {
     : await checkClarity(body.prompt, body.referenceContent);
 
   if (clarity.ambiguous) {
+    // Record the block itself — same fix as the blocked-spawn bug: without
+    // this, a clarity block was never written anywhere at all (this
+    // function returns before ever reaching addEvent() below), so the
+    // dashboard's "clarity triggered" stat could never read anything but
+    // zero, no matter how many requests actually got blocked.
+    await addClarityBlock({
+      clientId: auth.clientId!,
+      agentId,
+      prompt: body.prompt,
+      reason: clarity.reason ?? "Ambiguous (no reason recorded)",
+      question: clarity.question,
+    });
     return NextResponse.json({ status: "clarification_needed", clarity, flags: promptFlags });
   }
 

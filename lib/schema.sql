@@ -66,3 +66,21 @@ CREATE TABLE IF NOT EXISTS blocked_spawns (
 );
 
 CREATE INDEX IF NOT EXISTS idx_blocked_spawns_client_id ON blocked_spawns(client_id);
+
+-- Clarity-blocked attempts, same reasoning as blocked_spawns above: a
+-- request flagged ambiguous never makes a model call and never reaches
+-- addEvent(), so it was never being recorded anywhere — meaning the
+-- dashboard's "clarity triggered" stat was structurally always 0, no
+-- matter how many requests actually got blocked.
+CREATE TABLE IF NOT EXISTS clarity_blocks (
+  id UUID PRIMARY KEY,
+  timestamp TIMESTAMPTZ NOT NULL,
+  client_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  question TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_clarity_blocks_client_id ON clarity_blocks(client_id);

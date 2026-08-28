@@ -1,6 +1,7 @@
 import { PipelineEvent } from "./types";
 import { getPool, ensureSchema } from "./pgClient";
 import { countBlockedSpawns } from "./blockedSpawns";
+import { countClarityBlocks } from "./clarityBlocks";
 
 /**
  * Real Postgres storage, replacing the flat JSON file this project started
@@ -92,7 +93,12 @@ export async function getStats(clientId?: string) {
   // `events` table to filter for. Fixed to query the dedicated table that
   // actually records blocks (lib/blockedSpawns.ts).
   const blockedSpawnCount = await countBlockedSpawns(clientId);
-  const clarityTriggered = events.filter((e) => e.clarity.ambiguous).length;
+  // Same fix as blockedSpawnCount above: this used to be
+  // `events.filter((e) => e.clarity.ambiguous).length`, which could never
+  // be anything but 0 for the identical structural reason — a clarity
+  // block never reaches addEvent() (see app/api/process/route.ts), so it
+  // never existed in the `events` table to filter for.
+  const clarityTriggered = await countClarityBlocks(clientId);
 
   const byTier: Record<string, { count: number; cost: number }> = {};
   for (const e of events) {

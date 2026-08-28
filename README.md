@@ -170,6 +170,30 @@ Also stress-tested against real false-positive risks before shipping: "the code 
 conduct," "QR code," "bar code," "zip code," and "dress code" all correctly do NOT trigger
 the code-review check, despite containing the word "code."
 
+## Clarity-triggered dashboard stat — the same bug, found a second time
+
+Reported live: 40 real requests sent to the deployed product, several genuinely ambiguous,
+but the dashboard's "Clarity Triggered" stat stayed at 0 the entire time. Root cause was
+**exactly the same structural bug already found and fixed once for blocked subagent
+spawns**: `app/api/process/route.ts` returns immediately when a request is flagged
+ambiguous, before the line that writes anything to Postgres — so a clarity block was never
+recorded anywhere, and the stat was filtering a table (`events`) for a condition that could
+never exist there.
+
+Fixed the same proven way: a dedicated `clarity_blocks` table (`lib/clarityBlocks.ts`),
+written right before the early return, with `getStats()` now querying that real table.
+
+Verified the same rigorous way as the first time this bug was found: a new regression test
+(`test/api/clarity-triggered-count.test.ts`), deliberately reverted to confirm it actually
+fails against the old buggy code (`expected 0 to be greater than or equal to 1` — the exact
+symptom reported live), restored and confirmed passing again, then proven against the real
+running server — sent one ambiguous request, confirmed the dashboard stat read 1, then
+queried Postgres directly and found the real row, not just trusted the API response.
+
+Worth naming as a pattern, not just a one-off: any future "governance stage blocks and
+returns early" feature needs to record that block somewhere itself — an early return, by
+definition, never reaches the code that logs a normal completed event.
+
 ## Testing
 
 ```bash
