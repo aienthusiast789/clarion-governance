@@ -3,12 +3,15 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/Badge";
 import { PolicyRecord, ConditionOperator, GovernanceDecision } from "@/lib/types";
+import { useAdminKey } from "@/lib/useAdminKey";
+import { AdminKeyInput } from "@/components/AdminKeyInput";
 
 const OPERATORS: ConditionOperator[] = ["eq", "neq", "gt", "gte", "lt", "lte"];
 const DECISIONS: GovernanceDecision[] = ["ALLOW", "BLOCK", "APPROVAL"];
 
 export default function PoliciesPage() {
   const [policies, setPolicies] = useState<PolicyRecord[]>([]);
+  const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,7 +37,7 @@ export default function PoliciesPage() {
   async function loadPolicies() {
     setLoading(true);
     try {
-      const res = await fetch("/api/policies");
+      const res = await fetch("/api/policies", { headers: adminHeaders });
       const data = await res.json();
       if (res.ok) setPolicies(data.policies);
     } finally {
@@ -44,14 +47,15 @@ export default function PoliciesPage() {
 
   useEffect(() => {
     loadPolicies();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey]);
 
   async function createPolicy() {
     setError(null);
     const numericValue = Number(value);
     const res = await fetch("/api/policies", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...adminHeaders },
       body: JSON.stringify({
         policyId,
         name,
@@ -74,7 +78,7 @@ export default function PoliciesPage() {
   async function runDryRun() {
     const res = await fetch("/api/policies/dry-run", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...adminHeaders },
       body: JSON.stringify({ agentId: dryRunAgentId, requestedCost: Number(dryRunCost) }),
     });
     const data = await res.json();
@@ -104,6 +108,8 @@ export default function PoliciesPage() {
           this anywhere reachable by anyone but you.
         </p>
       </div>
+
+      <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
 
       <div className="border border-line rounded-lg bg-surface p-5 mb-8">
         <p className="text-ink text-sm font-medium mb-3">Create a policy (single rule)</p>

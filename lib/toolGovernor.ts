@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { ToolCallRequest, ToolCallResult, GovernanceAction, ToolActionClass } from "./types";
+import { ToolCallRequest, ToolCallResult, GovernanceAction, ToolActionClass, AgentRecord, ToolRecord, PolicyDecisionResult, GovernanceDecision } from "./types";
 import { getTool } from "./tools";
 import { resolveOrRegisterAgent } from "./agents";
 import { evaluatePolicyEngine } from "./policyEngine";
@@ -31,6 +31,74 @@ import { createApprovalRequest } from "./approvals";
  */
 
 const DEFAULT_ALLOWED_ACTIONS: ToolActionClass[] = ["READ"];
+
+export interface ToolCallDecision {
+  decision: GovernanceDecision;
+  reason: string;
+  baselinePassed: boolean;
+  policyResult: PolicyDecisionResult | null;
+}
+
+/**
+ * The pure decision core — Phase 6 extracted this out of evaluateToolCall
+ * so the Attack Simulator can run the EXACT same baseline+policy logic
+ * real traffic uses, without any of evaluateToolCall's side effects
+ * (recording a governance event, creating an approval, or — critically —
+ * resolveOrRegisterAgent's auto-registration, which would be wrong for a
+ * simulator: "does an unregistered agent get blocked" needs the agent to
+ * genuinely NOT exist, not get silently created by the act of testing it).
+ *
+ * Takes already-resolved agent/tool records rather than resolving them
+ * itself, specifically so real traffic (which auto-registers) and the
+ * simulator (which must not) can each choose their own resolution
+ * strategy while sharing this one decision implementation — this is what
+ * satisfies "same decision engine," not two copies of the same if-chain.
+ */
+export async function evaluateToolCallDecision(
+  request: Pick<ToolCallRequest, "toolId" | "actionClass" | "destination">,
+  action: GovernanceAction,
+  agent: AgentRecord | null,
+  tool: ToolRecord | null,
+  dlpFlagCount: number,
+  options: { skipPolicyEngine?: boolean } = {}
+): Promise<ToolCallDecision> {
+  if (!tool) {
+    return { decision: "BLOCK", reason: `Unknown tool "${request.toolId}" — tools must be registered before use`, baselinePassed: false, policyResult: null };
+  }
+
+  const allowedActions = tool.allowedActions?.length ? tool.allowedActions : DEFAULT_ALLOWED_ACTIONS;
+  if (!allowedActions.includes(request.actionClass)) {
+    return {
+      decision: "BLOCK",
+      reason: `Tool "${tool.toolId}" does not permit ${request.actionClass} actions (allowed: ${allowedActions.join(", ") || "none"})`,
+      baselinePassed: false,
+      policyResult: null,
+    };
+  }
+
+  if (!agent) {
+    // Only reachable from the simulator — real traffic always
+    // auto-registers via resolveOrRegisterAgent, so `agent` is never null
+    // there. An unregistered agent attempting anything is blocked, same
+    // spirit as an unregistered tool.
+    return { decision: "BLOCK", reason: `Agent "${action.agentId}" is not registered`, baselinePassed: false, policyResult: null };
+  }
+
+  if (agent.toolAllowlist !== null && !agent.toolAllowlist.includes(tool.toolId)) {
+    return { decision: "BLOCK", reason: `Agent "${agent.agentId}" is not authorized to use tool "${tool.toolId}"`, baselinePassed: false, policyResult: null };
+  }
+
+  if (request.actionClass === "SEND_EXTERNAL" && !request.destination) {
+    return { decision: "BLOCK", reason: "SEND_EXTERNAL action requires a destination — cannot evaluate an unknown destination", baselinePassed: false, policyResult: null };
+  }
+
+  if (options.skipPolicyEngine) {
+    return { decision: "ALLOW", reason: "Resumed after human approval", baselinePassed: true, policyResult: null };
+  }
+
+  const policyResult = await evaluatePolicyEngine(action, { agentStatus: agent.status, dlpFlagCount });
+  return { decision: policyResult.decision, reason: policyResult.reason, baselinePassed: true, policyResult };
+}
 
 export async function evaluateToolCall(
   request: ToolCallRequest,
@@ -88,76 +156,22 @@ export async function evaluateToolCall(
     return { ...result, traceId, findings: { dlpFlagCount: dlpFindings.length, actionFlagCount: actionFindings.length } };
   }
 
-  // --- Baseline layer — still runs even on resume, deliberately. These
-  // are hard rules, not something a human approval should be able to
-  // silently skip; only the specific Policy Engine decision that
-  // triggered APPROVAL gets bypassed below. ---
-  if (!tool) {
-    return finish({
-      decision: "BLOCK",
-      reason: `Unknown tool "${request.toolId}" — tools must be registered before use`,
-      baselinePassed: false,
-      policyResult: null,
-    });
-  }
+  const decision = await evaluateToolCallDecision(request, action, agent, tool, dlpFindings.length, options);
 
-  const allowedActions = tool.allowedActions?.length ? tool.allowedActions : DEFAULT_ALLOWED_ACTIONS;
-  if (!allowedActions.includes(request.actionClass)) {
-    return finish({
-      decision: "BLOCK",
-      reason: `Tool "${tool.toolId}" does not permit ${request.actionClass} actions (allowed: ${allowedActions.join(", ") || "none"})`,
-      baselinePassed: false,
-      policyResult: null,
-    });
-  }
-
-  if (agent.toolAllowlist !== null && !agent.toolAllowlist.includes(tool.toolId)) {
-    return finish({
-      decision: "BLOCK",
-      reason: `Agent "${agent.agentId}" is not authorized to use tool "${tool.toolId}"`,
-      baselinePassed: false,
-      policyResult: null,
-    });
-  }
-
-  if (request.actionClass === "SEND_EXTERNAL" && !request.destination) {
-    return finish({
-      decision: "BLOCK",
-      reason: "SEND_EXTERNAL action requires a destination — cannot evaluate an unknown destination",
-      baselinePassed: false,
-      policyResult: null,
-    });
-  }
-
-  if (options.skipPolicyEngine) {
-    return finish({ decision: "ALLOW", reason: "Resumed after human approval", baselinePassed: true, policyResult: null });
-  }
-
-  // --- Policy Engine layer — same evaluator, same precedence, as everywhere else ---
-  const policyResult = await evaluatePolicyEngine(action, {
-    agentStatus: agent.status,
-    dlpFlagCount: dlpFindings.length,
-  });
-
-  if (policyResult.decision === "APPROVAL") {
-    const result = await finish({ decision: "APPROVAL", reason: policyResult.reason, baselinePassed: true, policyResult });
+  if (decision.decision === "APPROVAL") {
+    const result = await finish(decision);
     const approval = await createApprovalRequest({
       traceId,
       clientId,
       agentId: request.agentId,
       actionType: "tool_call",
       originalRequest: request as unknown as Record<string, unknown>,
-      policyId: policyResult.policyId ?? undefined,
-      policyVersion: policyResult.policyVersion ?? undefined,
-      reason: policyResult.reason,
+      policyId: decision.policyResult?.policyId ?? undefined,
+      policyVersion: decision.policyResult?.policyVersion ?? undefined,
+      reason: decision.reason,
     });
     return { ...result, approvalId: approval.approvalId };
   }
 
-  return finish({
-    decision: policyResult.decision,
-    reason: policyResult.reason,
-    baselinePassed: true,
-    policyResult,
-  });
+  return finish(decision);
 }

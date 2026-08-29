@@ -3,11 +3,14 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/Badge";
 import { ToolRecord, ToolActionClass } from "@/lib/types";
+import { useAdminKey } from "@/lib/useAdminKey";
+import { AdminKeyInput } from "@/components/AdminKeyInput";
 
 const ACTION_CLASSES: ToolActionClass[] = ["READ", "WRITE", "DELETE", "SEND_EXTERNAL", "CREATE_AGENT"];
 
 export default function ToolsPage() {
   const [tools, setTools] = useState<ToolRecord[]>([]);
+  const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,7 +26,7 @@ export default function ToolsPage() {
   async function loadTools() {
     setLoading(true);
     try {
-      const res = await fetch("/api/tools");
+      const res = await fetch("/api/tools", { headers: adminHeaders });
       const data = await res.json();
       if (res.ok) setTools(data.tools);
     } finally {
@@ -33,7 +36,8 @@ export default function ToolsPage() {
 
   useEffect(() => {
     loadTools();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey]);
 
   function toggleAction(a: ToolActionClass) {
     setAllowedActions((prev) => (prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a]));
@@ -43,7 +47,7 @@ export default function ToolsPage() {
     setError(null);
     const res = await fetch("/api/tools", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...adminHeaders },
       body: JSON.stringify({ toolId, name, allowedActions }),
     });
     const data = await res.json();
@@ -87,6 +91,8 @@ export default function ToolsPage() {
         <p className="text-warn text-sm font-medium mb-1">This page has no access control by default</p>
         <p className="text-ink-dim text-sm">Same as /settings/keys and /policies — set ADMIN_KEY before deploying anywhere real.</p>
       </div>
+
+      <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
 
       <div className="border border-line rounded-lg bg-surface p-5 mb-8">
         <p className="text-ink text-sm font-medium mb-3">Register a tool</p>

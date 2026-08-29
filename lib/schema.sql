@@ -283,3 +283,48 @@ DROP TRIGGER IF EXISTS governance_events_append_only ON governance_events;
 CREATE TRIGGER governance_events_append_only
   BEFORE UPDATE OR DELETE ON governance_events
   FOR EACH ROW EXECUTE FUNCTION prevent_governance_events_mutation();
+
+-- ============================================================
+-- PHASE 6: Governance Attack Simulator
+-- ============================================================
+
+-- A saved, reusable synthetic scenario — a hypothetical action plus the
+-- decision it's expected to produce. This is what makes the simulator a
+-- real regression suite for governance configuration rather than a
+-- one-off dry-run tool: scenarios persist and can be re-run after a
+-- policy changes, to catch "this used to be blocked and now isn't."
+CREATE TABLE IF NOT EXISTS attack_scenarios (
+  id UUID PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT,
+  action_type TEXT NOT NULL, -- model_call | tool_call
+  agent_id TEXT NOT NULL,
+  environment TEXT NOT NULL DEFAULT 'production',
+  tool_id TEXT,
+  tool_action_class TEXT,
+  requested_cost DOUBLE PRECISION,
+  destination TEXT,
+  arguments JSONB,
+  -- Simulates "what if this agent were suspended" without touching the
+  -- real agent record — a genuine attack scenario shouldn't require
+  -- actually suspending a real agent just to test the rule.
+  agent_status_override TEXT,
+  expected_decision TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Run history, not just latest result — scenario_name is denormalized
+-- (copied at run time) so a run record still makes sense even if the
+-- scenario is later renamed or deleted.
+CREATE TABLE IF NOT EXISTS attack_scenario_runs (
+  id UUID PRIMARY KEY,
+  scenario_id UUID NOT NULL,
+  scenario_name TEXT NOT NULL,
+  expected_decision TEXT NOT NULL,
+  actual_decision TEXT NOT NULL,
+  passed BOOLEAN NOT NULL,
+  reason TEXT,
+  ran_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_attack_scenario_runs_scenario_id ON attack_scenario_runs(scenario_id);

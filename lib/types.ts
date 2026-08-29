@@ -448,3 +448,35 @@ export interface ApprovalRecord {
   /** Populated once an approved request has actually been resumed and executed — what the original caller polls for. */
   executionResult: Record<string, unknown> | null;
 }
+
+// ============================================================
+// PHASE 6: Governance Attack Simulator
+// ============================================================
+
+export interface AttackScenario {
+  id: string;
+  name: string;
+  description: string | null;
+  actionType: "model_call" | "tool_call";
+  agentId: string;
+  environment: AgentEnvironment;
+  toolId: string | null;
+  toolActionClass: ToolActionClass | null;
+  requestedCost: number | null;
+  destination: string | null;
+  arguments: Record<string, unknown> | null;
+  agentStatusOverride: AgentStatus | null;
+  expectedDecision: GovernanceDecision;
+  createdAt: string;
+}
+
+export interface ScenarioRunResult {
+  id: string;
+  scenarioId: string;
+  scenarioName: string;
+  expectedDecision: GovernanceDecision;
+  actualDecision: GovernanceDecision;
+  passed: boolean;
+  reason: string;
+  ranAt: string;
+}

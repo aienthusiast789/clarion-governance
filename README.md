@@ -447,6 +447,84 @@ database.
 13 new tests, 165 total, all passing — including a direct regression test for the exact
 hash-matching bug found and fixed mid-phase.
 
+## Closing the Trace Explorer redaction gap: a real admin-key input
+
+Found via a real screenshot: the Trace Explorer's own subtitle promised unredacted access
+"with admin access," but no page in the app had any mechanism to actually send an admin key
+— every route already correctly checked `x-admin-key` server-side (confirmed consistent
+across all six admin-gated routes), but nothing on the frontend ever provided it. This wasn't
+specific to the Trace Explorer — it affected `/settings/keys`, `/policies`, `/tools`, and
+`/approvals` identically, so one shared fix was built rather than five separate ones.
+
+`lib/useAdminKey.ts` — a small hook persisting the key to `sessionStorage` (not
+`localStorage`, which persists indefinitely — a semi-sensitive credential shouldn't outlive
+the browser tab) — and `components/AdminKeyInput.tsx`, one reusable input, wired into all five
+pages. Each page's admin-gated `fetch()` calls now send `x-admin-key` when a key is present,
+and re-fetch automatically if the key changes mid-session — entering it after already viewing
+a redacted trace doesn't require a manual page refresh.
+
+Verified live with a real `ADMIN_KEY` set on the running server, against one real trace
+containing genuine sensitive data (a real email/phone in the prompt): confirmed redacted with
+no key, genuinely unredacted (the real email visible) with the correct key, and — importantly
+— still redacted with a wrong key, proving this checks the actual key rather than just
+whether any value was supplied.
+
+No test changes were needed — this was a frontend-only fix; the backend authorization it
+relies on was already covered by existing tests. All 165 tests still pass.
+
+## Phase 6 of the governance spec — Governance Attack Simulator (final phase)
+
+Synthetic scenarios, run against the REAL, currently-configured policies and tools — the
+point is answering "does my actual governance configuration behave the way I intend, today,"
+not testing against fixtures. A scenario declares an expected decision (ALLOW/BLOCK/APPROVAL);
+running it compares that against what the real engine decides right now, and records the
+comparison in a persistent run history — a genuine regression suite for governance
+configuration, not a one-off dry-run tool.
+
+**A careful, low-risk refactor of already-tested code**: running a `tool_call` scenario
+safely needed the exact same decision logic `evaluateToolCall` uses, but with zero side
+effects — no governance event, no real approval, and critically, no agent
+auto-registration (which `resolveOrRegisterAgent` does on every real call — exactly backwards
+for a simulator, since "does an unregistered agent get blocked" needs the agent to genuinely
+not exist). Extracted a pure `evaluateToolCallDecision` core out of `evaluateToolCall`, taking
+already-resolved agent/tool records as parameters rather than resolving them itself — real
+traffic still auto-registers via `resolveOrRegisterAgent`, the simulator uses read-only
+`getAgent` instead, and both share the identical decision logic underneath. A real bug was
+caught immediately on review before this ever ran: the "agent not registered" error message
+referenced a field that didn't exist on the type it was given. Fixed before testing began. The
+full 165-test suite (unrelated to this refactor) was re-run immediately after to confirm zero
+behavioral change to the real, already-shipped tool-call path — all 165 passed.
+
+**Two real test bugs found and fixed, not application bugs**: two new tests initially failed
+with "expected ALLOW/APPROVAL, got BLOCK." Isolated each to a single failing test running
+completely alone to rule out cross-test contamination, which confirmed the application was
+behaving correctly — both tests used a brand-new, never-registered `agentId` while expecting
+the scenario to reach the Policy Engine layer, but an unregistered agent is correctly blocked
+at the baseline layer first, exactly as designed. Fixed the tests to register the agent before
+asserting on Policy Engine behavior specifically — including a third test
+(`agentStatusOverride`) that technically already passed but wasn't actually exercising the
+override mechanism for the same underlying reason, caught on a closer read rather than left
+as a coincidentally-green test.
+
+**`agentStatusOverride` simulates "what if this agent were suspended"** without touching the
+real agent record — verified by registering a genuinely active agent, running a scenario that
+overrides it to `suspended`, confirming the simulated decision reflects the override, and then
+confirming the REAL agent's status is still `active` afterward.
+
+Verified live on the real production build, not just the test suite: created the three
+built-in example scenarios (unregistered tool, unregistered agent, SEND_EXTERNAL with no
+destination — all covering real baseline rules from earlier phases), ran them all, confirmed
+all three pass against the actual live configuration, then queried Postgres directly with a
+targeted `WHERE agent_id LIKE 'live-sim%'` filter and confirmed exactly zero rows exist in
+either `agents` or `governance_events` for the scenario's agent IDs — genuine proof of zero
+side effects, not just trusting the code.
+
+11 new tests, 176 total, all passing.
+
+---
+
+**This completes all six phases of `Clarion_MVP_Six_Features_Implementation_Spec.docx`.**
+
 ## Testing
 
 ```bash

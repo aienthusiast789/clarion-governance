@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/Badge";
 import { ApprovalRecord } from "@/lib/types";
+import { useAdminKey } from "@/lib/useAdminKey";
+import { AdminKeyInput } from "@/components/AdminKeyInput";
 
 export default function ApprovalsPage() {
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
@@ -11,15 +13,17 @@ export default function ApprovalsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<{ approvalId: string; text: string } | null>(null);
   const [needsAdmin, setNeedsAdmin] = useState(false);
+  const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
 
   async function load() {
     setLoading(true);
     try {
-      const res = await fetch("/api/approvals");
+      const res = await fetch("/api/approvals", { headers: adminHeaders });
       if (res.status === 401) {
         setNeedsAdmin(true);
         return;
       }
+      setNeedsAdmin(false);
       const data = await res.json();
       if (res.ok) setApprovals(data.approvals);
     } finally {
@@ -29,7 +33,12 @@ export default function ApprovalsPage() {
 
   useEffect(() => {
     load();
-  }, []);
+    // Re-fetch once the admin key becomes available or changes — this is
+    // exactly the mechanism that lets a legitimate admin actually get past
+    // the "Admin access required" message this page already showed for
+    // anyone without one, rather than that message being a permanent dead end.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey]);
 
   async function decide(approvalId: string, decision: "approved" | "rejected") {
     if (!decidedBy.trim()) {
@@ -40,7 +49,7 @@ export default function ApprovalsPage() {
     try {
       const res = await fetch(`/api/approvals/${approvalId}/decide`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...adminHeaders },
         body: JSON.stringify({ decision, decidedBy }),
       });
       const data = await res.json();
@@ -83,12 +92,14 @@ export default function ApprovalsPage() {
         <p className="text-ink-dim text-sm">Same as /policies and /tools — set ADMIN_KEY before deploying anywhere real.</p>
       </div>
 
+      <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
+
       {needsAdmin ? (
         <div className="border border-line rounded-lg bg-surface p-6 text-center">
           <p className="text-ink text-sm font-medium mb-1">Admin access required</p>
           <p className="text-ink-dim text-sm">
-            Deciding on approvals requires the admin key configured for this deployment — this isn&apos;t open to
-            every visitor. Ask whoever manages this Clarion instance for access.
+            Deciding on approvals requires the admin key configured for this deployment — enter it above to
+            continue, or ask whoever manages this Clarion instance for access.
           </p>
         </div>
       ) : (

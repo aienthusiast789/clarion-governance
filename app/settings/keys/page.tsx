@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/Badge";
+import { useAdminKey } from "@/lib/useAdminKey";
+import { AdminKeyInput } from "@/components/AdminKeyInput";
 
 interface ApiKeyRecord {
   id: string;
@@ -16,6 +18,7 @@ interface ApiKeyRecord {
 
 export default function ApiKeysPage() {
   const [keys, setKeys] = useState<ApiKeyRecord[]>([]);
+  const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
   const [loading, setLoading] = useState(true);
   const [clientId, setClientId] = useState("");
   const [label, setLabel] = useState("");
@@ -26,7 +29,7 @@ export default function ApiKeysPage() {
   async function loadKeys() {
     setLoading(true);
     try {
-      const res = await fetch("/api/keys");
+      const res = await fetch("/api/keys", { headers: adminHeaders });
       const data = await res.json();
       if (res.ok) setKeys(data.keys);
     } finally {
@@ -36,7 +39,10 @@ export default function ApiKeysPage() {
 
   useEffect(() => {
     loadKeys();
-  }, []);
+    // Re-fetch once the admin key becomes available (it loads from
+    // sessionStorage asynchronously, after this effect's first run).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey]);
 
   async function createKey() {
     if (!clientId.trim()) return;
@@ -45,7 +51,7 @@ export default function ApiKeysPage() {
     try {
       const res = await fetch("/api/keys", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...adminHeaders },
         body: JSON.stringify({ clientId: clientId.trim(), label: label.trim() || undefined }),
       });
       const data = await res.json();
@@ -64,7 +70,7 @@ export default function ApiKeysPage() {
 
   async function revoke(id: string) {
     if (!confirm("Revoke this key? Any client using it will get 401 immediately, with no way to undo.")) return;
-    await fetch(`/api/keys/${id}`, { method: "DELETE" });
+    await fetch(`/api/keys/${id}`, { method: "DELETE", headers: adminHeaders });
     loadKeys();
   }
 
@@ -88,6 +94,8 @@ export default function ApiKeysPage() {
           — bookmark it directly if you need it.
         </p>
       </div>
+
+      <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
 
       {justCreated && (
         <div className="border border-safe/30 bg-safe/10 rounded-lg p-4 mb-8">

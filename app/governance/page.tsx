@@ -3,6 +3,8 @@
 import { useEffect, useState, useCallback, Fragment } from "react";
 import { Badge } from "@/components/Badge";
 import { GovernanceEventRecord } from "@/lib/types";
+import { useAdminKey } from "@/lib/useAdminKey";
+import { AdminKeyInput } from "@/components/AdminKeyInput";
 
 interface TraceDetailEntry {
   eventId: string;
@@ -30,6 +32,7 @@ interface TraceDetailEntry {
  */
 export default function GovernancePage() {
   const [events, setEvents] = useState<GovernanceEventRecord[]>([]);
+  const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
   const [loading, setLoading] = useState(true);
   const [expandedTraceId, setExpandedTraceId] = useState<string | null>(null);
   const [timeline, setTimeline] = useState<TraceDetailEntry[]>([]);
@@ -57,21 +60,36 @@ export default function GovernancePage() {
     load();
   }, [load]);
 
+  const fetchTimeline = useCallback(
+    async (traceId: string) => {
+      setTimelineLoading(true);
+      try {
+        const res = await fetch(`/api/governance-events?traceId=${traceId}`, { headers: adminHeaders });
+        const data = await res.json();
+        setTimeline(data.timeline ?? []);
+      } finally {
+        setTimelineLoading(false);
+      }
+    },
+    [adminHeaders]
+  );
+
   async function toggleTrace(traceId: string) {
     if (expandedTraceId === traceId) {
       setExpandedTraceId(null);
       return;
     }
     setExpandedTraceId(traceId);
-    setTimelineLoading(true);
-    try {
-      const res = await fetch(`/api/governance-events?traceId=${traceId}`);
-      const data = await res.json();
-      setTimeline(data.timeline ?? []);
-    } finally {
-      setTimelineLoading(false);
-    }
+    await fetchTimeline(traceId);
   }
+
+  // Re-fetch the currently-open trace if the admin key changes mid-session
+  // — e.g. you expand a redacted trace, then enter the key — without this,
+  // you'd have to collapse and re-expand to see the unredacted version.
+  useEffect(() => {
+    if (expandedTraceId) fetchTimeline(expandedTraceId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey]);
 
   function exportCsv() {
     const params = new URLSearchParams();
@@ -98,6 +116,8 @@ export default function GovernancePage() {
         the full timeline for that trace — including a blocked → approved → executed chain, where applicable.
         Sensitive prompt/response content is redacted unless viewed with admin access.
       </p>
+
+      <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
 
       <div className="flex flex-wrap gap-2 mb-4">
         <input
