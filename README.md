@@ -363,6 +363,90 @@ the same way, including confirming a rejected approval's row shows `consumed = f
 17 new tests (11 for the approvals module itself, 6 proving full end-to-end resume for both
 model-call and tool-call approvals), 152 total, all passing.
 
+## Closing the Phase 4 visibility gaps
+
+Four gaps were identified after Phase 4 shipped, and closed before starting Phase 5:
+
+1. **The Live console now understands `policy_blocked` and `approval_required`** — previously
+   unhandled statuses that fell into a generic "Unexpected response" error message, even
+   though neither is actually an error. Each now gets its own clear message in the Playground.
+2. **A live pending-approval badge in the main nav**, next to a newly-added "Approvals" link
+   (previously URL-only). Polled every 30 seconds via a new, deliberately non-admin-gated
+   count endpoint (`/api/approvals/count`) — a bare number isn't the sensitive part of an
+   approval; who requested what and why is, and that stays behind the existing admin gate.
+   This is an honest, proportionate stand-in for real notifications, not a claim to be one —
+   Clarion has no push/email/websocket infrastructure, and building one solely for this would
+   be exactly the kind of unnecessary new infrastructure the spec's own rules caution against.
+3. **A "Pending approvals" stat card on the dashboard**, using the same count endpoint.
+4. **A real fix for a UX trap**, found while closing gap 2: adding "Approvals" to the nav
+   without addressing this would have let a non-admin visitor click through to a page that
+   silently failed to load its list (the underlying data is admin-gated). The page now
+   detects a 401 specifically and shows a clear "Admin access required" message instead of a
+   blank or endlessly-loading table.
+
+Verified live: the count endpoint confirmed going from 0 to 1 the instant a real request hit
+an approval-required policy, the "Approvals" nav link confirmed present in the actual
+rendered HTML, and the approvals page confirmed loading correctly end to end.
+
+## Phase 5 of the governance spec — Audit / Trace Explorer
+
+**A real correlation gap found while designing this phase**: resuming an approved request
+always minted a fresh trace ID (the Gateway generates one on every invocation), so
+"blocked → approved → executed" was never actually linked by `trace_id` — only indirectly
+through the `approvals` table. Fixed with a new, deliberately separate `approvalOriginTraceId`
+field (not reusing `parentRequestId`, which would have triggered the subagent governor's
+fail-closed parent-verification and incorrectly blocked every resume).
+
+**A regression this fix caused, caught by the full test suite, and fixed properly**: adding
+`approvalOriginTraceId` to the resumed request body broke the hash-matching check Phase 4's
+resume mechanism depends on — `hashRequestBody` only excluded `approvedApprovalId`, so the
+resubmitted request (now carrying an extra field the originally-stored request never had)
+could never match its own stored hash again. The core "approving genuinely executes the
+original request" test failed immediately. Root-caused and fixed by excluding both fields
+from the hash, not just one — confirmed against the full 165-test suite afterward, not just
+the one broken test.
+
+**`clarity_blocks` and `blocked_spawns` gained a `trace_id` column** — added via both
+`CREATE TABLE` (fresh installs) and an explicit `ALTER TABLE ADD COLUMN IF NOT EXISTS`
+(already-existing production tables, since `CREATE TABLE IF NOT EXISTS` is a no-op against a
+table that already exists — schema.sql runs as one file on every app start, so this had to be
+handled explicitly rather than assumed).
+
+**Real redaction, not just detection** — `redactSensitiveData()` reuses the exact same regex
+patterns as the existing DLP scanner (so detection and redaction can never drift apart), but
+is a genuinely separate function rather than a change to the existing scanner, which is used
+throughout the pipeline purely as a risk-signal counter and shouldn't have its behavior
+altered.
+
+**A hard, database-level append-only guarantee** — a Postgres trigger rejects any `UPDATE` or
+`DELETE` against `governance_events`, verified live by attempting a real `UPDATE` via `psql`
+directly against the running production database and confirming Postgres itself refused it.
+Honest about its actual scope: this stops any application code path from mutating history —
+the real threat model "UI users cannot edit historical decision evidence" describes — not a
+claim that raw database-console access is prevented, which no application-level guarantee
+can promise.
+
+**Retention is the one deliberate, audited exception to that guarantee** — `purgeOlderThan()`
+disables the trigger for the exact duration of its own transaction, then re-enables it.
+Manually triggered, not automatic — no scheduler exists in this stack, and adding one solely
+for this would be exactly the kind of unnecessary new infrastructure the build rules caution
+against.
+
+**Filters, search, and CSV export** extend the existing `/api/governance-events` route rather
+than duplicating it, and the trace-detail path now returns a fully correlated, per-event
+timeline — pulling matching detail from whichever legacy table (`events` / `clarity_blocks` /
+`blocked_spawns`) actually recorded it — instead of the bare governance_events rows Phase 1
+shipped with.
+
+Verified live against the real production build, not just the test suite: the full
+policy → approval → execution → timeline chain, confirming the timeline's `parentTraceId`
+genuinely links back to the original blocked attempt; filters and CSV export against real
+data; and the append-only guarantee tested with an actual `psql UPDATE` against the running
+database.
+
+13 new tests, 165 total, all passing — including a direct regression test for the exact
+hash-matching bug found and fixed mid-phase.
+
 ## Testing
 
 ```bash

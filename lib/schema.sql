@@ -62,10 +62,18 @@ CREATE TABLE IF NOT EXISTS blocked_spawns (
   depth INTEGER NOT NULL,
   block_reason TEXT NOT NULL,
   tree_spend_so_far_usd DOUBLE PRECISION NOT NULL,
+  trace_id TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Phase 5: this table already existed in production before trace
+-- correlation existed at all — CREATE TABLE IF NOT EXISTS above is a
+-- no-op against an already-existing table, so the column has to be added
+-- explicitly here too, or a live deployment would never actually get it.
+ALTER TABLE blocked_spawns ADD COLUMN IF NOT EXISTS trace_id TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_blocked_spawns_client_id ON blocked_spawns(client_id);
+CREATE INDEX IF NOT EXISTS idx_blocked_spawns_trace_id ON blocked_spawns(trace_id);
 
 -- Clarity-blocked attempts, same reasoning as blocked_spawns above: a
 -- request flagged ambiguous never makes a model call and never reaches
@@ -80,10 +88,14 @@ CREATE TABLE IF NOT EXISTS clarity_blocks (
   prompt TEXT NOT NULL,
   reason TEXT NOT NULL,
   question TEXT,
+  trace_id TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE clarity_blocks ADD COLUMN IF NOT EXISTS trace_id TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_clarity_blocks_client_id ON clarity_blocks(client_id);
+CREATE INDEX IF NOT EXISTS idx_clarity_blocks_trace_id ON clarity_blocks(trace_id);
 
 -- ============================================================
 -- PHASE 1: Action schema + Agent Identity + GovernanceEvent
@@ -250,3 +262,24 @@ CREATE TABLE IF NOT EXISTS approvals (
 
 CREATE INDEX IF NOT EXISTS idx_approvals_client_id ON approvals(client_id);
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
+
+-- ============================================================
+-- PHASE 5: Audit / Trace Explorer
+-- ============================================================
+
+-- Spec rule: "UI users cannot edit historical decision evidence." Making
+-- this a hard database-level guarantee, not just an app-code convention —
+-- no route in this codebase currently issues an UPDATE or DELETE against
+-- governance_events, but a DB trigger means that stays true even if
+-- future code tries to, rather than relying on nobody ever writing that
+-- line by accident.
+CREATE OR REPLACE FUNCTION prevent_governance_events_mutation() RETURNS TRIGGER AS $$
+BEGIN
+  RAISE EXCEPTION 'governance_events is append-only — % is not permitted', TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS governance_events_append_only ON governance_events;
+CREATE TRIGGER governance_events_append_only
+  BEFORE UPDATE OR DELETE ON governance_events
+  FOR EACH ROW EXECUTE FUNCTION prevent_governance_events_mutation();

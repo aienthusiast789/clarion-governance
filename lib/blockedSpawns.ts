@@ -11,6 +11,7 @@ export interface BlockedSpawnRecord {
   depth: number;
   blockReason: string;
   treeSpendSoFarUsd: number;
+  traceId: string | null;
 }
 
 /**
@@ -26,11 +27,12 @@ export async function addBlockedSpawn(params: {
   clientId: string;
   agentId: string;
   info: SubagentInfo;
+  traceId?: string;
 }): Promise<void> {
   await ensureSchema();
   await getPool().query(
-    `INSERT INTO blocked_spawns (id, timestamp, client_id, agent_id, root_request_id, depth, block_reason, tree_spend_so_far_usd)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    `INSERT INTO blocked_spawns (id, timestamp, client_id, agent_id, root_request_id, depth, block_reason, tree_spend_so_far_usd, trace_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
     [
       randomUUID(),
       new Date().toISOString(),
@@ -40,8 +42,23 @@ export async function addBlockedSpawn(params: {
       params.info.depth,
       params.info.blockReason ?? "unknown",
       params.info.treeSpendSoFarUsd,
+      params.traceId ?? null,
     ]
   );
+}
+
+function rowToBlockedSpawn(row: Record<string, unknown>): BlockedSpawnRecord {
+  return {
+    id: row.id as string,
+    timestamp: (row.timestamp as Date).toISOString(),
+    clientId: row.client_id as string,
+    agentId: row.agent_id as string,
+    rootRequestId: row.root_request_id as string,
+    depth: row.depth as number,
+    blockReason: row.block_reason as string,
+    treeSpendSoFarUsd: row.tree_spend_so_far_usd as number,
+    traceId: (row.trace_id as string) ?? null,
+  };
 }
 
 export async function getBlockedSpawns(clientId?: string): Promise<BlockedSpawnRecord[]> {
@@ -49,16 +66,14 @@ export async function getBlockedSpawns(clientId?: string): Promise<BlockedSpawnR
   const result = clientId
     ? await getPool().query("SELECT * FROM blocked_spawns WHERE client_id = $1 ORDER BY timestamp DESC LIMIT 500", [clientId])
     : await getPool().query("SELECT * FROM blocked_spawns ORDER BY timestamp DESC LIMIT 500");
-  return result.rows.map((row) => ({
-    id: row.id,
-    timestamp: (row.timestamp as Date).toISOString(),
-    clientId: row.client_id,
-    agentId: row.agent_id,
-    rootRequestId: row.root_request_id,
-    depth: row.depth,
-    blockReason: row.block_reason,
-    treeSpendSoFarUsd: row.tree_spend_so_far_usd,
-  }));
+  return result.rows.map(rowToBlockedSpawn);
+}
+
+/** Phase 5: correlation lookup for the Trace Explorer's per-event detail view. */
+export async function getBlockedSpawnByTraceId(traceId: string): Promise<BlockedSpawnRecord | null> {
+  await ensureSchema();
+  const result = await getPool().query("SELECT * FROM blocked_spawns WHERE trace_id = $1 LIMIT 1", [traceId]);
+  return result.rowCount && result.rowCount > 0 ? rowToBlockedSpawn(result.rows[0]) : null;
 }
 
 export async function countBlockedSpawns(clientId?: string): Promise<number> {

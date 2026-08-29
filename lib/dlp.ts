@@ -27,6 +27,25 @@ export function scanForSensitiveData(text: string, location: "prompt" | "respons
   return flags;
 }
 
+/**
+ * Phase 5: real redaction, not just counting — replaces each matched span
+ * with a category-labeled placeholder. Deliberately a separate function
+ * from scanForSensitiveData rather than a modification to it: that
+ * function is used throughout the existing pipeline purely as a risk
+ * signal (count matters, not the literal matched text), and changing its
+ * behavior would be exactly the kind of "weaken existing DLP
+ * functionality" the build rules warn against. This reuses the same
+ * PATTERNS array, so redaction and detection can never drift out of sync
+ * with each other.
+ */
+export function redactSensitiveData(text: string): string {
+  let redacted = text;
+  for (const { category, regex } of PATTERNS) {
+    redacted = redacted.replace(regex, `[REDACTED:${category}]`);
+  }
+  return redacted;
+}
+
 export const FLAG_LABELS: Record<FlagCategory, string> = {
   email: "Email address",
   phone: "Phone number",

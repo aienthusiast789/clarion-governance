@@ -148,6 +148,18 @@ export interface PipelineRequest {
    * unrelated request from being paired with someone else's approved id.
    */
   approvedApprovalId?: string;
+  /**
+   * Phase 5: purely for trace correlation when resuming an approved
+   * request — set to the ORIGINAL blocked attempt's trace_id, so the
+   * Trace Explorer can present "blocked → approved → executed" as one
+   * coherent story via parentTraceId. Deliberately NOT reusing
+   * parentRequestId for this: that field triggers subagent-tree
+   * fail-closed verification (lib/subagentGovernor.ts), which would
+   * incorrectly BLOCK a resumed request — a blocked-by-policy attempt
+   * only exists in governance_events, never in the events table
+   * parentRequestId's lookup requires.
+   */
+  approvalOriginTraceId?: string;
 }
 
 /** Pattern B, step 1: client asks "should I proceed, and with what model?" before calling the LLM themselves. */

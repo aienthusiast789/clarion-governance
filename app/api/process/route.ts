@@ -94,7 +94,12 @@ export async function POST(req: NextRequest) {
   function baseGovernanceAction(): GovernanceAction {
     return {
       traceId,
-      parentTraceId: body.parentRequestId,
+      // Phase 5: a resumed-after-approval request links back to the
+      // ORIGINAL blocked attempt's trace via approvalOriginTraceId, so
+      // the Trace Explorer can present the full "blocked → approved →
+      // executed" story as one correlated chain. Falls back to
+      // parentRequestId for the (mutually exclusive) subagent-spawn case.
+      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
       timestamp: new Date().toISOString(),
       actor: auth.clientId!,
       agentId,
@@ -111,10 +116,10 @@ export async function POST(req: NextRequest) {
     // function returns before ever reaching addEvent() below), so the
     // dashboard's "subagent spawns blocked" stat could never read
     // anything but zero, no matter how many spawns actually got blocked.
-    await addBlockedSpawn({ clientId: auth.clientId!, agentId, info: subagentResolution.info });
+    await addBlockedSpawn({ clientId: auth.clientId!, agentId, info: subagentResolution.info, traceId });
     await recordGovernanceEvent({
       traceId,
-      parentTraceId: body.parentRequestId,
+      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
       clientId: auth.clientId!,
       agentId,
       eventType: "spawn_block",
@@ -147,10 +152,11 @@ export async function POST(req: NextRequest) {
       prompt: body.prompt,
       reason: clarity.reason ?? "Ambiguous (no reason recorded)",
       question: clarity.question,
+      traceId,
     });
     await recordGovernanceEvent({
       traceId,
-      parentTraceId: body.parentRequestId,
+      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
       clientId: auth.clientId!,
       agentId,
       eventType: "clarity_block",
@@ -197,7 +203,7 @@ export async function POST(req: NextRequest) {
     if (policyResult.decision === "BLOCK") {
       await recordGovernanceEvent({
         traceId,
-        parentTraceId: body.parentRequestId,
+        parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
         clientId: auth.clientId!,
         agentId,
         eventType: "model_call_completed",
@@ -214,7 +220,7 @@ export async function POST(req: NextRequest) {
     if (policyResult.decision === "APPROVAL") {
       await recordGovernanceEvent({
         traceId,
-        parentTraceId: body.parentRequestId,
+        parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
         clientId: auth.clientId!,
         agentId,
         eventType: "model_call_completed",
@@ -294,7 +300,7 @@ export async function POST(req: NextRequest) {
     };
     await recordGovernanceEvent({
       traceId,
-      parentTraceId: body.parentRequestId,
+      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
       clientId: auth.clientId!,
       agentId,
       eventType: "model_call_completed",
@@ -343,7 +349,7 @@ export async function POST(req: NextRequest) {
     };
     await recordGovernanceEvent({
       traceId,
-      parentTraceId: body.parentRequestId,
+      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
       clientId: auth.clientId!,
       agentId,
       eventType: "model_call_completed",

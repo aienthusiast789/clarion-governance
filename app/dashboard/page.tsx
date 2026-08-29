@@ -36,6 +36,7 @@ export default function Dashboard() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [pendingApprovals, setPendingApprovals] = useState(0);
 
   useEffect(() => {
     fetch("/api/events")
@@ -45,6 +46,11 @@ export default function Dashboard() {
         setStats(data.stats);
       })
       .finally(() => setLoading(false));
+    // Separate, non-admin-gated endpoint — see app/api/approvals/count/route.ts for why this one deliberately isn't behind the same admin gate as the full approval list.
+    fetch("/api/approvals/count")
+      .then((r) => r.json())
+      .then((data) => setPendingApprovals(data.count ?? 0))
+      .catch(() => {});
   }, []);
 
   const tierData = stats
@@ -111,6 +117,12 @@ export default function Dashboard() {
           value={stats.blockedSpawnCount.toString()}
           sublabel="depth/budget/concurrency caps"
           accent="warn"
+        />
+        <StatCard
+          label="Pending approvals"
+          value={pendingApprovals.toString()}
+          sublabel={pendingApprovals > 0 ? "awaiting a human decision" : "nothing waiting right now"}
+          accent={pendingApprovals > 0 ? "warn" : "safe"}
         />
       </div>
 

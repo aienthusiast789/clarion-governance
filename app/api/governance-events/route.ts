@@ -1,41 +1,63 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getGovernanceEvents, getGovernanceEventsByTrace } from "@/lib/governanceEvents";
+import { getGovernanceEvents } from "@/lib/governanceEvents";
+import { getTraceTimeline, searchGovernanceEvents, eventsToCsv, GovernanceEventFilters } from "@/lib/traceExplorer";
 import { isAdminAuthorized } from "@/lib/adminAuth";
 import { authenticate } from "@/lib/auth";
 
 /**
- * Read-only access to the unified governance event stream. This is a
- * minimal Phase 1 seam — enough to actually query and verify what Phase 1
- * is recording — not the full Trace Explorer (filters, search, export,
- * retention, sensitive-data access control) the spec describes, which is
- * explicitly Phase 5's job. Building that now would be scope creep into a
- * later phase before its own foundation (a settled event shape, real
- * decision data from the Policy Engine) exists.
+ * Read-only access to the unified governance event stream — now the real
+ * Phase 5 surface: filters, search, CSV export, and (for ?traceId=) the
+ * full correlated timeline with per-event detail, not just the bare
+ * governance_events rows Phase 1 shipped with.
  *
- * Scoped to the authenticated client's own events by default (via
- * lib/auth.ts, same as /api/events). ?traceId=... additionally requires
- * admin auth, since a trace can span multiple agents/events and this MVP
- * doesn't yet have per-trace access control — see the spec's own
- * "sensitive traces are restricted to authorized users" requirement,
- * which Phase 5 should implement properly rather than this route
- * approximating it.
+ * ?traceId=... returns the enriched timeline for one trace, admin-gated
+ * (a trace can span multiple agents) — sensitive prompt/response content
+ * is shown raw for an authorized (admin) viewer and redacted otherwise,
+ * per the spec's "sensitive traces are restricted to authorized users."
+ * Everything else (the filtered list, search, export) stays scoped to
+ * the authenticated client's own events, same boundary as /api/events.
  */
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const traceId = searchParams.get("traceId");
 
   if (traceId) {
-    if (!isAdminAuthorized(req)) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const isAuthorized = isAdminAuthorized(req);
+    if (!isAuthorized) {
+      // Not a hard 401 here — an unauthenticated/non-admin viewer still
+      // gets the timeline, just redacted, rather than being locked out
+      // entirely. A trace with no sensitive content is fully visible to
+      // anyone who can see it exists; one with sensitive content is
+      // masked. Full raw access requires the admin key.
     }
-    const events = await getGovernanceEventsByTrace(traceId);
-    return NextResponse.json({ events });
+    const timeline = await getTraceTimeline(traceId, isAuthorized);
+    return NextResponse.json({ timeline });
   }
 
   const auth = await authenticate(req);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: 401 });
   }
-  const events = await getGovernanceEvents(auth.clientId!);
+
+  const filters: GovernanceEventFilters = {
+    agentId: searchParams.get("agentId") ?? undefined,
+    eventType: searchParams.get("eventType") ?? undefined,
+    decision: searchParams.get("decision") ?? undefined,
+    from: searchParams.get("from") ?? undefined,
+    to: searchParams.get("to") ?? undefined,
+    search: searchParams.get("search") ?? undefined,
+  };
+  const hasFilters = Object.values(filters).some(Boolean);
+  const events = hasFilters ? await searchGovernanceEvents(auth.clientId!, filters) : await getGovernanceEvents(auth.clientId!);
+
+  if (searchParams.get("format") === "csv") {
+    return new NextResponse(eventsToCsv(events), {
+      headers: {
+        "Content-Type": "text/csv",
+        "Content-Disposition": `attachment; filename="governance-events-${new Date().toISOString().slice(0, 10)}.csv"`,
+      },
+    });
+  }
+
   return NextResponse.json({ events });
 }

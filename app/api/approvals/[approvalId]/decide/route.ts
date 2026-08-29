@@ -62,7 +62,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ app
   let executionResult: Record<string, unknown>;
 
   if (approved.actionType === "model_call") {
-    const resumeBody: PipelineRequest = { ...(approved.originalRequest as unknown as PipelineRequest), approvedApprovalId: approvalId };
+    const resumeBody: PipelineRequest = {
+      ...(approved.originalRequest as unknown as PipelineRequest),
+      approvedApprovalId: approvalId,
+      approvalOriginTraceId: approved.traceId, // links this execution back to the original blocked attempt for trace correlation
+    };
     const resumeReq = new NextRequest(new URL("/api/process", "http://localhost:3000"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -71,7 +75,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ app
     const resumeRes = await processPOST(resumeReq);
     executionResult = await resumeRes.json();
   } else {
-    const result = await evaluateToolCall(approved.originalRequest as unknown as ToolCallRequest, approved.clientId, { skipPolicyEngine: true });
+    const toolResumeBody: ToolCallRequest = {
+      ...(approved.originalRequest as unknown as ToolCallRequest),
+      parentTraceId: approved.traceId, // links this execution back to the original blocked attempt — no collision risk here, unlike the Gateway's parentRequestId
+    };
+    const result = await evaluateToolCall(toolResumeBody, approved.clientId, { skipPolicyEngine: true });
     executionResult = result as unknown as Record<string, unknown>;
   }
 

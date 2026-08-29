@@ -42,6 +42,8 @@ export default function Playground() {
   const [clarifyQuestion, setClarifyQuestion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [spawnBlocked, setSpawnBlocked] = useState<{ reason: string } | null>(null);
+  const [policyBlocked, setPolicyBlocked] = useState<{ reason: string; policyId: string | null } | null>(null);
+  const [approvalPending, setApprovalPending] = useState<{ reason: string; approvalId: string } | null>(null);
   const [spawnLog, setSpawnLog] = useState<{ depth: number; cost: number; blocked: boolean; reason?: string }[]>([]);
   const [spawning, setSpawning] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -143,13 +145,29 @@ export default function Playground() {
       if (data.status === "clarification_needed") {
         setClarifyQuestion(data.clarity.question);
         setSpawnBlocked(null);
+        setPolicyBlocked(null);
+        setApprovalPending(null);
       } else if (data.status === "spawn_blocked") {
         setSpawnBlocked({ reason: data.subagent.blockReason });
         setClarifyQuestion(null);
+        setPolicyBlocked(null);
+        setApprovalPending(null);
+      } else if (data.status === "policy_blocked") {
+        setPolicyBlocked({ reason: data.policy.reason, policyId: data.policy.policyId });
+        setClarifyQuestion(null);
+        setSpawnBlocked(null);
+        setApprovalPending(null);
+      } else if (data.status === "approval_required") {
+        setApprovalPending({ reason: data.policy.reason, approvalId: data.approvalId });
+        setClarifyQuestion(null);
+        setSpawnBlocked(null);
+        setPolicyBlocked(null);
       } else if (data.status === "completed") {
         setResult(data.event);
         setClarifyQuestion(null);
         setSpawnBlocked(null);
+        setPolicyBlocked(null);
+        setApprovalPending(null);
         setSpawnLog([]);
       } else {
         setError(data.error || "Unexpected response");
@@ -331,6 +349,31 @@ export default function Playground() {
           <div className="border border-risk/30 bg-risk/10 rounded-lg p-4 mb-4">
             <p className="text-risk text-sm font-medium mb-1">Subagent spawn blocked</p>
             <p className="text-ink-dim text-sm">{spawnBlocked.reason}</p>
+          </div>
+        )}
+
+        {policyBlocked && (
+          <div className="border border-risk/30 bg-risk/10 rounded-lg p-4 mb-4">
+            <p className="text-risk text-sm font-medium mb-1">Blocked by policy — no tokens spent</p>
+            <p className="text-ink-dim text-sm">{policyBlocked.reason}</p>
+            {policyBlocked.policyId && (
+              <p className="text-ink-faint text-xs font-mono mt-1">policy: {policyBlocked.policyId}</p>
+            )}
+          </div>
+        )}
+
+        {approvalPending && (
+          <div className="border border-warn/30 bg-warn/10 rounded-lg p-4 mb-4">
+            <p className="text-warn text-sm font-medium mb-1">Approval required — no tokens spent yet</p>
+            <p className="text-ink-dim text-sm mb-2">{approvalPending.reason}</p>
+            <p className="text-ink-faint text-xs">
+              This request is now waiting on a human decision. A reviewer can approve or reject it on the{" "}
+              <a href="/approvals" className="text-signal hover:underline">
+                Approvals
+              </a>{" "}
+              page — approving actually runs this exact request for real.
+            </p>
+            <p className="text-ink-faint text-xs font-mono mt-2">approval id: {approvalPending.approvalId}</p>
           </div>
         )}
 

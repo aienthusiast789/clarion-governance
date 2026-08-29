@@ -6,8 +6,16 @@ const DEFAULT_EXPIRY_SECONDS = 24 * 60 * 60; // 24 hours — a sensible MVP defa
 
 /** Deterministic hash of a request body, used to confirm a resumed request is genuinely the one that was approved — not an unrelated request paired with someone else's approved id. */
 export function hashRequestBody(body: Record<string, unknown>): string {
-  // approvedApprovalId itself must be excluded — it doesn't exist yet when the hash is first computed at approval-creation time, but WOULD exist on the resubmitted copy, which would otherwise make the hashes never match.
-  const { approvedApprovalId: _omit, ...rest } = body;
+  // Both approvedApprovalId and approvalOriginTraceId must be excluded —
+  // neither exists yet when the hash is first computed at
+  // approval-creation time, but the decide route adds BOTH to the
+  // resubmitted copy when resuming, which would otherwise make the
+  // hashes never match no matter how faithfully everything else was
+  // reproduced. Found as a real regression: adding approvalOriginTraceId
+  // for Phase 5's trace-correlation fix broke the Phase 4 resume flow,
+  // because this exclusion list wasn't updated to match — caught by the
+  // full test suite, not assumed safe.
+  const { approvedApprovalId: _omit1, approvalOriginTraceId: _omit2, ...rest } = body;
   return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
 }
 
@@ -105,6 +113,25 @@ export async function listPendingApprovals(clientId?: string): Promise<ApprovalR
     }
   }
   return stillPending;
+}
+
+/**
+ * A bare count, deliberately exposed without the admin gate the full list
+ * has — closing a real gap: with no dashboard/nav visibility at all,
+ * nothing signals a pending approval exists unless someone remembers to
+ * check /approvals themselves. A count isn't the sensitive part (who
+ * requested what, and why, is); showing it here is the same proportional
+ * choice already made for every other dashboard stat (total requests,
+ * DLP flags) — visible without admin auth, while the underlying detail
+ * stays gated. This intentionally stops short of real push/email
+ * notifications, which would be new infrastructure this MVP doesn't
+ * otherwise need.
+ */
+export async function countPendingApprovals(): Promise<number> {
+  await ensureSchema();
+  await listPendingApprovals(); // reuse the lazy-expiry sweep so the count never includes stale entries
+  const result = await getPool().query("SELECT COUNT(*) FROM approvals WHERE status = 'pending'");
+  return parseInt(result.rows[0].count, 10);
 }
 
 /** Rejects a pending approval. Fails safe: refuses on anything but a genuinely pending record (no re-deciding an already-decided or expired one). */

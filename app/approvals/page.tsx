@@ -10,11 +10,16 @@ export default function ApprovalsPage() {
   const [decidedBy, setDecidedBy] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<{ approvalId: string; text: string } | null>(null);
+  const [needsAdmin, setNeedsAdmin] = useState(false);
 
   async function load() {
     setLoading(true);
     try {
       const res = await fetch("/api/approvals");
+      if (res.status === 401) {
+        setNeedsAdmin(true);
+        return;
+      }
       const data = await res.json();
       if (res.ok) setApprovals(data.approvals);
     } finally {
@@ -78,7 +83,17 @@ export default function ApprovalsPage() {
         <p className="text-ink-dim text-sm">Same as /policies and /tools — set ADMIN_KEY before deploying anywhere real.</p>
       </div>
 
-      <div className="mb-6">
+      {needsAdmin ? (
+        <div className="border border-line rounded-lg bg-surface p-6 text-center">
+          <p className="text-ink text-sm font-medium mb-1">Admin access required</p>
+          <p className="text-ink-dim text-sm">
+            Deciding on approvals requires the admin key configured for this deployment — this isn&apos;t open to
+            every visitor. Ask whoever manages this Clarion instance for access.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="mb-6">
         <label className="block text-xs font-mono text-ink-faint uppercase tracking-wide mb-1">Deciding as</label>
         <input
           value={decidedBy}
@@ -132,6 +147,8 @@ export default function ApprovalsPage() {
             </div>
           ))}
         </div>
+      )}
+        </>
       )}
     </div>
   );
