@@ -284,6 +284,44 @@ like `/governance`.
 — including a full run with zero policies configured, confirming Phase 2 changes nothing about
 existing behavior until a policy is actually created.
 
+## Phase 3 of the governance spec — Tool-Call Governance
+
+**Scope decision, stated explicitly rather than assumed**: Clarion governs a *submitted
+intent* to call a tool (`/api/tool-call`, plus `evaluate_tool_call` in MCP) — the caller asks
+"should I do this?" before doing it, the same advisory shape as Pattern B. This does not add
+a real tool-execution proxy; that would be a materially different, likely unnecessary
+architecture change given Clarion's existing shape as a governance layer, not an execution
+engine.
+
+**Two layers, in order**: a BASELINE layer (`lib/toolGovernor.ts`) encoding the spec's own
+hardcoded rules directly — unauthorized tools are blocked, destructive actions are blocked by
+default (both implemented as ONE mechanism: a tool's `allowedActions` list, defaulting to
+`["READ"]` only, so DELETE/WRITE/SEND_EXTERNAL/CREATE_AGENT all require explicit opt-in) —
+then the exact same Policy Engine from Phase 2 for anything else an operator wants to layer
+on top. This is also where Phase 1's `Agent.toolAllowlist` field — introduced but never
+enforced until now — actually starts mattering.
+
+**"Model-generated arguments are never trusted automatically"** — every call's arguments are
+scanned (reusing the existing DLP and action-safety scanners, unconditionally, before either
+governance layer runs) — verified live with a real SSN in a tool-call argument, correctly
+flagged (`dlpFlagCount: 1`) without being treated as automatically fatal, the same risk-signal
+pattern DLP already uses elsewhere.
+
+**A real gap caught while building this**: the Policy Engine's condition value table (from
+Phase 2) didn't include the new `toolActionClass` field at all — a policy author couldn't
+have written a rule like "DELETE actions require approval" even though that's the most
+natural rule for this exact phase. Added it, then wrote a test proving a policy can target
+`toolActionClass` specifically without affecting other action classes on the same tool.
+
+Verified live end-to-end, not just in tests: registered a real tool via `/api/tools`
+permitting only READ and DELETE, then confirmed all four cases against the actual running
+server — an unauthorized WRITE attempt blocked, the explicitly-permitted DELETE allowed, an
+unregistered tool blocked, and a sensitive-argument call correctly flagged — then queried
+Postgres directly and found all four real `tool_call_evaluated` rows with the right decision
+and action class.
+
+14 new tests, 135 total, all passing.
+
 ## Testing
 
 ```bash
