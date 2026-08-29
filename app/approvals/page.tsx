@@ -1,0 +1,138 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Badge } from "@/components/Badge";
+import { ApprovalRecord } from "@/lib/types";
+
+export default function ApprovalsPage() {
+  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [decidedBy, setDecidedBy] = useState("");
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [lastResult, setLastResult] = useState<{ approvalId: string; text: string } | null>(null);
+
+  async function load() {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/approvals");
+      const data = await res.json();
+      if (res.ok) setApprovals(data.approvals);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  async function decide(approvalId: string, decision: "approved" | "rejected") {
+    if (!decidedBy.trim()) {
+      alert("Enter your name/identity first — approvals must be traceable to a specific human.");
+      return;
+    }
+    setBusyId(approvalId);
+    try {
+      const res = await fetch(`/api/approvals/${approvalId}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, decidedBy }),
+      });
+      const data = await res.json();
+      if (decision === "approved") {
+        const summary = data.executionResult?.event
+          ? `Executed — cost $${data.executionResult.event.costUsd?.toFixed(6)}`
+          : data.executionResult?.decision
+          ? `Executed — ${data.executionResult.decision}`
+          : JSON.stringify(data.executionResult ?? data);
+        setLastResult({ approvalId, text: summary });
+      } else {
+        setLastResult({ approvalId, text: "Rejected" });
+      }
+      await load();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  function timeRemaining(expiresAt: string): string {
+    const ms = new Date(expiresAt).getTime() - Date.now();
+    if (ms <= 0) return "expired";
+    const hours = Math.floor(ms / 3_600_000);
+    const minutes = Math.floor((ms % 3_600_000) / 60_000);
+    return `${hours}h ${minutes}m left`;
+  }
+
+  return (
+    <div className="max-w-5xl mx-auto px-6 py-10">
+      <h1 className="text-ink text-lg font-medium mb-1">Pending approvals</h1>
+      <p className="text-ink-dim text-sm mb-6 max-w-2xl">
+        Actions a policy flagged as requiring human sign-off before proceeding. Approving actually resumes and
+        executes the exact original request — nothing is reconstructed. Rejecting just logs the decision; nothing
+        runs. Both require your identity, per the spec&apos;s own rule that approvals must be traceable to a
+        specific human. Source: <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">lib/approvals.ts</code>.
+      </p>
+
+      <div className="border border-warn/30 bg-warn/10 rounded-lg p-4 mb-6">
+        <p className="text-warn text-sm font-medium mb-1">This page has no access control by default</p>
+        <p className="text-ink-dim text-sm">Same as /policies and /tools — set ADMIN_KEY before deploying anywhere real.</p>
+      </div>
+
+      <div className="mb-6">
+        <label className="block text-xs font-mono text-ink-faint uppercase tracking-wide mb-1">Deciding as</label>
+        <input
+          value={decidedBy}
+          onChange={(e) => setDecidedBy(e.target.value)}
+          placeholder="Your name or identity"
+          className="w-72 bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink"
+        />
+      </div>
+
+      {lastResult && (
+        <div className="border border-safe/30 bg-safe/10 rounded-lg p-4 mb-6">
+          <p className="text-safe text-sm font-medium">{lastResult.text}</p>
+        </div>
+      )}
+
+      {loading ? (
+        <p className="text-ink-faint text-sm">Loading…</p>
+      ) : approvals.length === 0 ? (
+        <p className="text-ink-faint text-sm">No pending approvals right now.</p>
+      ) : (
+        <div className="space-y-3">
+          {approvals.map((a) => (
+            <div key={a.approvalId} className="border border-line rounded-lg bg-surface p-5">
+              <div className="flex items-start justify-between mb-3">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    <Badge tone="warn">APPROVAL</Badge>
+                    <span className="text-ink font-mono text-sm">{a.agentId}</span>
+                    <span className="text-ink-faint text-xs font-mono">{a.actionType}</span>
+                  </div>
+                  <p className="text-ink-dim text-sm">{a.reason}</p>
+                </div>
+                <span className="text-ink-faint text-xs font-mono whitespace-nowrap">{timeRemaining(a.expiresAt)}</span>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => decide(a.approvalId, "approved")}
+                  disabled={busyId === a.approvalId}
+                  className="bg-safe/20 hover:bg-safe/30 disabled:opacity-40 text-safe text-sm font-medium rounded px-4 py-1.5 transition-colors"
+                >
+                  {busyId === a.approvalId ? "Working…" : "Approve & run"}
+                </button>
+                <button
+                  onClick={() => decide(a.approvalId, "rejected")}
+                  disabled={busyId === a.approvalId}
+                  className="bg-risk/20 hover:bg-risk/30 disabled:opacity-40 text-risk text-sm font-medium rounded px-4 py-1.5 transition-colors"
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

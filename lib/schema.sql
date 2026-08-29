@@ -194,3 +194,59 @@ CREATE TABLE IF NOT EXISTS policy_rules (
 );
 
 CREATE INDEX IF NOT EXISTS idx_policy_rules_policy ON policy_rules(policy_id, policy_version);
+
+-- ============================================================
+-- PHASE 3: Tool-Call Governance
+-- ============================================================
+
+-- Tool registry. allowed_actions defaults to READ-only — WRITE, DELETE,
+-- SEND_EXTERNAL, and CREATE_AGENT all require explicit opt-in per tool,
+-- same least-privilege convention as Agent.can_spawn defaulting to false
+-- in Phase 1. This single field is what implements TWO spec business
+-- rules at once: "unauthorized tools are BLOCKED" (a tool not permitting
+-- an action class blocks it) and "destructive actions are BLOCKED by
+-- default" (DELETE isn't in the default list).
+CREATE TABLE IF NOT EXISTS tools (
+  tool_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner TEXT,
+  risk_class TEXT NOT NULL DEFAULT 'standard',
+  allowed_actions JSONB NOT NULL DEFAULT '["READ"]',
+  environment TEXT NOT NULL DEFAULT 'production',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ============================================================
+-- PHASE 4: Human Approval / Intervention
+-- ============================================================
+
+-- original_request is stored VERBATIM — the exact JSON body Clarion
+-- received — so an approved action resumes the real original request,
+-- not a reconstruction of it (spec business rule). original_request_hash
+-- guards against a resubmitted request being paired with a DIFFERENT
+-- approval id than the one that was actually granted for it.
+-- consumed_at makes approval single-use — once resumed, it can't be
+-- replayed to trigger execution a second time.
+CREATE TABLE IF NOT EXISTS approvals (
+  approval_id UUID PRIMARY KEY,
+  trace_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  action_type TEXT NOT NULL, -- 'model_call' | 'tool_call'
+  original_request JSONB NOT NULL,
+  original_request_hash TEXT NOT NULL,
+  policy_id TEXT,
+  policy_version INTEGER,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | approved | rejected | expired
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  decided_by TEXT,
+  decided_at TIMESTAMPTZ,
+  decision_note TEXT,
+  consumed_at TIMESTAMPTZ,
+  execution_result JSONB
+);
+
+CREATE INDEX IF NOT EXISTS idx_approvals_client_id ON approvals(client_id);
+CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);

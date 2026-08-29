@@ -138,6 +138,16 @@ export interface PipelineRequest {
   parentRequestId?: string;
   /** Only meaningful on a root request (no parentRequestId) — sets the policy for the whole tree it spawns. Defaults to DEFAULT_SUBAGENT_POLICY. */
   subagentPolicy?: Partial<SubagentPolicy>;
+  /**
+   * Internal use only — set by the approval-decide endpoint when
+   * resuming a previously-approved request, never by a normal client.
+   * When present and valid (a real, approved, unconsumed, hash-matching
+   * approval record), the Policy Engine step is skipped for this call
+   * since a human already made that decision. See lib/schema.sql's
+   * approvals table comment for why hash-matching exists — it stops an
+   * unrelated request from being paired with someone else's approved id.
+   */
+  approvedApprovalId?: string;
 }
 
 /** Pattern B, step 1: client asks "should I proceed, and with what model?" before calling the LLM themselves. */
@@ -231,7 +241,9 @@ export interface GovernanceAction {
   agentId: string;
   userId?: string;
   environment: AgentEnvironment;
-  actionType: "model_call" | "tool_call"; // only model_call exists until Phase 3
+  actionType: "model_call" | "tool_call";
+  /** Only present when actionType is "tool_call" — see lib/types.ts ToolActionClass. */
+  toolActionClass?: ToolActionClass;
   target?: string;
   toolId?: string;
   modelId?: string;
@@ -250,7 +262,8 @@ export type GovernanceEventType =
   | "model_call_completed"
   | "clarity_block"
   | "spawn_block"
-  | "preflight_check";
+  | "preflight_check"
+  | "tool_call_evaluated";
 
 /**
  * One row in the unified governance_events table. decision/policyId/
@@ -352,4 +365,74 @@ export interface PolicyEvaluationContext {
   agentStatus?: AgentStatus;
   dlpFlagCount?: number;
   clarityAmbiguous?: boolean;
+}
+
+// ============================================================
+// PHASE 3: Tool-Call Governance
+// ============================================================
+
+export type ToolActionClass = "READ" | "WRITE" | "DELETE" | "SEND_EXTERNAL" | "CREATE_AGENT";
+
+export interface ToolRecord {
+  toolId: string;
+  name: string;
+  owner: string | null;
+  riskClass: string;
+  allowedActions: ToolActionClass[];
+  environment: AgentEnvironment;
+  createdAt: string;
+}
+
+export interface ToolCallRequest {
+  toolId: string;
+  actionClass: ToolActionClass;
+  arguments: Record<string, unknown>;
+  destination?: string;
+  agentId: string;
+  environment?: AgentEnvironment;
+  /** If this tool call is part of an existing traced flow (e.g. following a model call), correlate into it. A fresh trace is generated otherwise. */
+  parentTraceId?: string;
+}
+
+export interface ToolCallResult {
+  decision: GovernanceDecision;
+  traceId: string;
+  reason: string;
+  baselinePassed: boolean;
+  policyResult: PolicyDecisionResult | null; // null if baseline itself blocked — the Policy Engine never even ran
+  findings: {
+    dlpFlagCount: number;
+    actionFlagCount: number;
+  };
+  /** Present only when decision is APPROVAL — the id to check/decide on. */
+  approvalId?: string;
+}
+
+// ============================================================
+// PHASE 4: Human Approval / Intervention
+// ============================================================
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "expired";
+export type ApprovalActionType = "model_call" | "tool_call";
+
+export interface ApprovalRecord {
+  approvalId: string;
+  traceId: string;
+  clientId: string;
+  agentId: string;
+  actionType: ApprovalActionType;
+  /** The exact original request body, stored verbatim — resuming replays THIS, never a reconstruction. */
+  originalRequest: Record<string, unknown>;
+  policyId: string | null;
+  policyVersion: number | null;
+  reason: string;
+  status: ApprovalStatus;
+  requestedAt: string;
+  expiresAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  consumedAt: string | null;
+  /** Populated once an approved request has actually been resumed and executed — what the original caller polls for. */
+  executionResult: Record<string, unknown> | null;
 }

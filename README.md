@@ -322,6 +322,47 @@ and action class.
 
 14 new tests, 135 total, all passing.
 
+## Phase 4 of the governance spec — Human Approval / Intervention
+
+**The design decision, stated explicitly**: Clarion has no job queue, and I didn't add one (rule
+15 — genuinely unnecessary here). Instead, an approval-required request is stored VERBATIM
+— the exact original body, not a summary or reconstruction — and a human's approval directly
+triggers real re-execution of that exact stored request. The original caller polls
+`/api/approvals/{id}` to learn the outcome, since their initial HTTP call already returned.
+
+**This is the first genuinely stateful workflow in Clarion** — every prior phase was
+synchronous request/response. Two different resume mechanisms were needed because of one
+real constraint: `/api/process` is bound to a fixed Next.js route-handler signature, so its
+resume bypass has to travel as a request-body field (`approvedApprovalId`, validated against
+a stored SHA-256 hash of the original request — never derivable by an external caller,
+single-use, consumed on approval). `evaluateToolCall` is a plain function, so it gets a
+genuinely safer mechanism: a real TypeScript parameter (`skipPolicyEngine`) with no field to
+guess or replay. Both are documented as internal-only in code, not part of any public request
+shape a normal client would ever set themselves.
+
+**Baseline checks still run even on resume, deliberately** — approval only ever bypasses the
+specific Policy Engine decision that required it; a tool's registration, allowed-actions, and
+an agent's tool allowlist are hard rules, not something a human approval should silently skip.
+
+**Fails safe on expiry** (spec rule) — checked lazily on every read rather than needing a
+background sweep job (no new infrastructure): a pending-but-past-due record flips to
+`expired` the moment anything looks at it, and both approving and rejecting an expired
+record are refused outright.
+
+**A real risk I prioritized extra verification for**: the approve-and-resume path calls
+`/api/process`'s exported POST handler directly from inside another route — no HTTP round
+trip. This is exactly the shape of bug that bit `pdf-parse` earlier (worked in direct
+function-call testing, broke in the real bundled server), so beyond the automated suite this
+was verified against the actual `npm run build && npm start` production server: a real policy
+created, a real request pushed into `approval_required`, polled and confirmed `pending`,
+approved with a real human identity, and confirmed via direct Postgres query that it
+genuinely re-executed — real cost, real generated response, `consumed_at` set, matching
+`execution_result` stored. The reject path and double-decide prevention were verified live
+the same way, including confirming a rejected approval's row shows `consumed = false`.
+
+17 new tests (11 for the approvals module itself, 6 proving full end-to-end resume for both
+model-call and tool-call approvals), 152 total, all passing.
+
 ## Testing
 
 ```bash

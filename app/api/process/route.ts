@@ -16,8 +16,9 @@ import { resolveSubagentContext } from "@/lib/subagentGovernor";
 import { resolveOrRegisterAgent } from "@/lib/agents";
 import { recordGovernanceEvent } from "@/lib/governanceEvents";
 import { evaluatePolicyEngine } from "@/lib/policyEngine";
-import { GovernanceAction } from "@/lib/types";
+import { GovernanceAction, PolicyDecisionResult } from "@/lib/types";
 import { estimateTokens } from "@/lib/pricing";
+import { createApprovalRequest, getApproval, hashRequestBody } from "@/lib/approvals";
 
 /** Only Sonnet/Opus tiers document effort support; Haiku doesn't, so never send it there. */
 function effortForTier(tier: string, effort: EffortLevel): EffortLevel | undefined {
@@ -41,16 +42,40 @@ function effortForTier(tier: string, effort: EffortLevel): EffortLevel | undefin
  * CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH / MAX_CONCURRENT_SUBAGENTS / max_budget_usd.
  */
 export async function POST(req: NextRequest) {
-  const auth = await authenticate(req);
-  if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: 401 });
-  }
-
   const start = Date.now();
   const body = (await req.json()) as PipelineRequest;
 
   if (!body.prompt || !body.prompt.trim()) {
     return NextResponse.json({ error: "prompt is required" }, { status: 400 });
+  }
+
+  // Phase 4: a resumed request (constructed by the approval-decide route,
+  // never by a normal client — see lib/approvals.ts) carries no x-api-key
+  // header, since it's a re-invocation of this handler from inside
+  // another route rather than a real incoming HTTP call. Once the
+  // approval reference is confirmed genuine below, its clientId is used
+  // directly instead of calling authenticate() — the alternative would
+  // require reconstructing the original caller's raw API key, which
+  // Clarion structurally can't do (only the hash is ever stored). This
+  // bypass is safe specifically because it's narrowly gated on an
+  // approval record that must already be status='approved' AND whose
+  // stored request hash matches this exact body — not derivable by
+  // anything an external caller could construct on their own.
+  let auth: { ok: boolean; clientId?: string; error?: string };
+  let resumedApproval: Awaited<ReturnType<typeof getApproval>> = null;
+  if (body.approvedApprovalId) {
+    resumedApproval = await getApproval(body.approvedApprovalId);
+    const bodyHash = hashRequestBody(body as unknown as Record<string, unknown>);
+    if (resumedApproval && resumedApproval.status === "approved" && hashRequestBody(resumedApproval.originalRequest) === bodyHash) {
+      auth = { ok: true, clientId: resumedApproval.clientId };
+    } else {
+      return NextResponse.json({ error: "Invalid or already-consumed approval reference" }, { status: 400 });
+    }
+  } else {
+    auth = await authenticate(req);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: 401 });
+    }
   }
 
   const agentId = body.agentId || "unnamed-agent";
@@ -137,42 +162,81 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ status: "clarification_needed", clarity, flags: promptFlags });
   }
 
-  // Phase 2: Policy Engine — evaluated right before the model call, after
-  // the existing subagent/clarity gates (left completely untouched above)
-  // so their tested behavior doesn't change. Uses a WORST-CASE pre-call
-  // cost estimate (real token counts aren't known until after the model
-  // responds) — the only honest way to enforce a cost policy BEFORE the
-  // side effect it's meant to prevent, rather than after the money's
-  // already spent. The real, exact cost is still what gets logged on the
-  // completed event afterward; this estimate exists purely so a
-  // cost-based policy has something to evaluate against in time to act.
-  const preCallTier = routeRequest(body.prompt);
-  const estimatedCost = calculateCost(preCallTier.tier, estimateTokens(body.prompt), 1024);
-  const policyAction: GovernanceAction = { ...baseGovernanceAction(), modelId: preCallTier.model, requestedCost: estimatedCost };
-  const policyResult = await evaluatePolicyEngine(policyAction, {
-    agentStatus: agent.status,
-    dlpFlagCount: promptFlags.length,
-    clarityAmbiguous: false,
-  });
+  // Phase 4: resume-after-approval bypass. Validated once already, at the
+  // top of this function (before auth) — reused here rather than
+  // re-checking, since the approval reference can't change mid-request.
+  let policyResult: PolicyDecisionResult;
+  if (resumedApproval) {
+    policyResult = {
+      decision: "ALLOW",
+      policyId: resumedApproval.policyId,
+      policyVersion: resumedApproval.policyVersion,
+      matchedRules: [],
+      reason: "Resumed after human approval",
+      riskFlags: [],
+    };
+  } else {
+    // Phase 2: Policy Engine — evaluated right before the model call, after
+    // the existing subagent/clarity gates (left completely untouched above)
+    // so their tested behavior doesn't change. Uses a WORST-CASE pre-call
+    // cost estimate (real token counts aren't known until after the model
+    // responds) — the only honest way to enforce a cost policy BEFORE the
+    // side effect it's meant to prevent, rather than after the money's
+    // already spent. The real, exact cost is still what gets logged on the
+    // completed event afterward; this estimate exists purely so a
+    // cost-based policy has something to evaluate against in time to act.
+    const preCallTier = routeRequest(body.prompt);
+    const estimatedCost = calculateCost(preCallTier.tier, estimateTokens(body.prompt), 1024);
+    const policyAction: GovernanceAction = { ...baseGovernanceAction(), modelId: preCallTier.model, requestedCost: estimatedCost };
+    policyResult = await evaluatePolicyEngine(policyAction, {
+      agentStatus: agent.status,
+      dlpFlagCount: promptFlags.length,
+      clarityAmbiguous: false,
+    });
 
-  if (policyResult.decision === "BLOCK" || policyResult.decision === "APPROVAL") {
-    await recordGovernanceEvent({
-      traceId,
-      parentTraceId: body.parentRequestId,
-      clientId: auth.clientId!,
-      agentId,
-      eventType: "model_call_completed", // no model call actually happened — the type describes what this event WOULD have been, consistent with how clarity/spawn blocks are recorded
-      action: policyAction,
-      decision: policyResult.decision,
-      policyId: policyResult.policyId ?? undefined,
-      policyVersion: policyResult.policyVersion ?? undefined,
-      findings: { reason: policyResult.reason, matchedRules: policyResult.matchedRules, riskFlags: policyResult.riskFlags },
-      costUsd: 0,
-    });
-    return NextResponse.json({
-      status: policyResult.decision === "BLOCK" ? "policy_blocked" : "approval_required",
-      policy: policyResult,
-    });
+    if (policyResult.decision === "BLOCK") {
+      await recordGovernanceEvent({
+        traceId,
+        parentTraceId: body.parentRequestId,
+        clientId: auth.clientId!,
+        agentId,
+        eventType: "model_call_completed",
+        action: policyAction,
+        decision: policyResult.decision,
+        policyId: policyResult.policyId ?? undefined,
+        policyVersion: policyResult.policyVersion ?? undefined,
+        findings: { reason: policyResult.reason, matchedRules: policyResult.matchedRules, riskFlags: policyResult.riskFlags },
+        costUsd: 0,
+      });
+      return NextResponse.json({ status: "policy_blocked", policy: policyResult });
+    }
+
+    if (policyResult.decision === "APPROVAL") {
+      await recordGovernanceEvent({
+        traceId,
+        parentTraceId: body.parentRequestId,
+        clientId: auth.clientId!,
+        agentId,
+        eventType: "model_call_completed",
+        action: policyAction,
+        decision: policyResult.decision,
+        policyId: policyResult.policyId ?? undefined,
+        policyVersion: policyResult.policyVersion ?? undefined,
+        findings: { reason: policyResult.reason, matchedRules: policyResult.matchedRules, riskFlags: policyResult.riskFlags },
+        costUsd: 0,
+      });
+      const approval = await createApprovalRequest({
+        traceId,
+        clientId: auth.clientId!,
+        agentId,
+        actionType: "model_call",
+        originalRequest: body as unknown as Record<string, unknown>,
+        policyId: policyResult.policyId ?? undefined,
+        policyVersion: policyResult.policyVersion ?? undefined,
+        reason: policyResult.reason,
+      });
+      return NextResponse.json({ status: "approval_required", policy: policyResult, approvalId: approval.approvalId });
+    }
   }
 
   let event: PipelineEvent;

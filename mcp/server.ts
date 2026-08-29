@@ -14,6 +14,7 @@ import { randomUUID } from "crypto";
 import { resolveOrRegisterAgent } from "../lib/agents";
 import { recordGovernanceEvent } from "../lib/governanceEvents";
 import { evaluatePolicyEngine } from "../lib/policyEngine";
+import { evaluateToolCall } from "../lib/toolGovernor";
 
 /**
  * MCP integration path — for agents built on MCP-native tools (Claude
@@ -94,6 +95,26 @@ server.tool(
       dlpFlagCount: dlpFlags.length,
     });
 
+    return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+  }
+);
+
+server.tool(
+  "evaluate_tool_call",
+  "Evaluate an INTENDED tool call BEFORE making it — the same tool-call governance used by /api/tool-call: unauthorized tools are blocked, destructive actions are blocked by default, and arguments are scanned for sensitive data before any decision is made. MCP tools cannot bypass this.",
+  {
+    agentId: z.string().describe("Identifier for the calling agent"),
+    toolId: z.string().describe("Which registered tool this call is for"),
+    actionClass: z.enum(["READ", "WRITE", "DELETE", "SEND_EXTERNAL", "CREATE_AGENT"]),
+    arguments: z.record(z.string(), z.unknown()).default({}).describe("The arguments the tool would be called with"),
+    destination: z.string().optional().describe("Required for SEND_EXTERNAL actions"),
+    environment: z.enum(["production", "staging", "development"]).default("production"),
+  },
+  async ({ agentId, toolId, actionClass, arguments: args, destination, environment }) => {
+    const result = await evaluateToolCall(
+      { agentId, toolId, actionClass, arguments: args, destination, environment },
+      "mcp-local"
+    );
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   }
 );

@@ -54,6 +54,7 @@ function buildValueTable(action: GovernanceAction, context: PolicyEvaluationCont
     agentId: action.agentId,
     environment: action.environment,
     actionType: action.actionType,
+    toolActionClass: action.toolActionClass,
     modelId: action.modelId,
     toolId: action.toolId,
     target: action.target,
