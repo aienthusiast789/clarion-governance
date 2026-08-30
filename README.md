@@ -571,6 +571,29 @@ exactly the shape the new polling logic depends on. No test changes needed — t
 frontend-only, and relies entirely on an endpoint whose behavior was already covered by
 Phase 4's tests. All 178 tests still pass.
 
+## The polling fix needed one more piece: surviving actual navigation
+
+The polling added moments earlier only worked if you stayed on the exact same Playground
+page load the whole time — but the real workflow is: submit here, click through to
+/approvals (a different page) to decide it, then navigate back. That navigation destroys all
+React state, including the polling loop itself, so the natural way anyone would actually use
+this completely defeated the fix.
+
+Fixed by persisting the pending approval reference to `sessionStorage` (same proven pattern
+as the admin-key fix) — the exact same JS object literal that was going into React state now
+also gets written to `sessionStorage` the moment a request needs approval. A new effect on
+page load checks for it and restores polling immediately, so a fresh page mount picks up
+exactly where a previous one left off. The stale entry is cleared once resolved, and also
+cleared in every other outcome branch (a fresh request completing normally, getting blocked,
+etc.) so an old reference can never linger and get incorrectly restored later.
+
+Verified: TypeScript compiles clean, the full production build succeeds, and the underlying
+`GET /api/approvals/{id}` contract this depends on was already proven correct in the prior
+fix. One honest limitation: this sandbox has no headless browser, so the literal act of
+navigating away and back in a real browser tab couldn't be directly exercised here — the
+fix is verified as correct by contract and by code, not by a literal click-through. All 178
+tests still pass (frontend-only change, no test updates needed).
+
 ## Testing
 
 ```bash

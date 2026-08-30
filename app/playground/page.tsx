@@ -148,18 +148,21 @@ export default function Playground() {
         setSpawnBlocked(null);
         setPolicyBlocked(null);
         setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
       } else if (data.status === "spawn_blocked") {
         setSpawnBlocked({ reason: data.subagent.blockReason });
         setClarifyQuestion(null);
         setPolicyBlocked(null);
         setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
       } else if (data.status === "policy_blocked") {
         setPolicyBlocked({ reason: data.policy.reason, policyId: data.policy.policyId });
         setClarifyQuestion(null);
         setSpawnBlocked(null);
         setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
       } else if (data.status === "approval_required") {
         setApprovalPending({ reason: data.policy.reason, approvalId: data.approvalId });
@@ -173,6 +176,7 @@ export default function Playground() {
         setSpawnBlocked(null);
         setPolicyBlocked(null);
         setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
         setSpawnLog([]);
       } else {
@@ -185,6 +189,24 @@ export default function Playground() {
     }
   }
 
+  const PENDING_APPROVAL_STORAGE_KEY = "clarion_pending_approval";
+
+  // Restores a pending approval reference on page load — without this,
+  // the natural workflow (submit here, click through to /approvals to
+  // decide it, navigate back) loses all memory of what was pending, since
+  // this is a fresh page mount with no idea anything was ever submitted.
+  useEffect(() => {
+    const stored = sessionStorage.getItem(PENDING_APPROVAL_STORAGE_KEY);
+    if (stored) {
+      try {
+        setApprovalPending(JSON.parse(stored));
+      } catch {
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Polls for the outcome of a pending approval — without this, the page
   // shows "approval required" and then never learns what happened, even
   // after someone approves or rejects it on the Approvals page. The
@@ -193,6 +215,7 @@ export default function Playground() {
   useEffect(() => {
     if (!approvalPending) return;
     const approvalId = approvalPending.approvalId;
+    sessionStorage.setItem(PENDING_APPROVAL_STORAGE_KEY, JSON.stringify(approvalPending));
 
     const interval = setInterval(async () => {
       try {
@@ -204,6 +227,7 @@ export default function Playground() {
 
         clearInterval(interval);
         setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
 
         if (approval.status === "approved" && approval.executionResult?.event) {
           // The real thing happened — show the genuine trace, exactly as
