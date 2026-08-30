@@ -153,3 +153,50 @@ describe("Policy engine — dry-run has no side effects", () => {
     expect(after.length).toBe(before.length); // no new event recorded
   });
 });
+
+describe("Dry-run — regression test for a real bug (actionType was hardcoded to model_call)", () => {
+  it("dry-run can actually evaluate a tool_call policy — previously impossible since actionType was hardcoded", async () => {
+    const { POST } = await import("@/app/api/policies/dry-run/route");
+    const { postRequest } = await import("../../test/helpers");
+    await createPolicyVersion({
+      policyId: "dry-run-tool-call-test",
+      name: "SEND_EXTERNAL requires approval",
+      rules: [{ conditions: [{ field: "toolActionClass", op: "eq", value: "SEND_EXTERNAL" }], decision: "APPROVAL", reason: "test" }],
+    });
+    const res = await POST(
+      postRequest("/api/policies/dry-run", { agentId: "test-agent", actionType: "tool_call", toolActionClass: "SEND_EXTERNAL" })
+    );
+    const data = await res.json();
+    expect(data.result.decision).toBe("APPROVAL");
+    expect(data.testedAction.actionType).toBe("tool_call");
+  });
+
+  it("dry-run correctly evaluates multi-condition (AND) rules — both must match to trigger the decision", async () => {
+    const { POST } = await import("@/app/api/policies/dry-run/route");
+    const { postRequest } = await import("../../test/helpers");
+    await createPolicyVersion({
+      policyId: "dry-run-multi-cond-test",
+      name: "Sensitive data leaving externally",
+      rules: [
+        {
+          conditions: [
+            { field: "dlpFlagCount", op: "gt", value: 0 },
+            { field: "toolActionClass", op: "eq", value: "SEND_EXTERNAL" },
+          ],
+          decision: "APPROVAL",
+          reason: "test",
+        },
+      ],
+    });
+
+    const onlyOneMatches = await POST(
+      postRequest("/api/policies/dry-run", { agentId: "test-agent", actionType: "tool_call", dlpFlagCount: 3, toolActionClass: "READ" })
+    );
+    expect((await onlyOneMatches.json()).result.decision).not.toBe("APPROVAL");
+
+    const bothMatch = await POST(
+      postRequest("/api/policies/dry-run", { agentId: "test-agent", actionType: "tool_call", dlpFlagCount: 3, toolActionClass: "SEND_EXTERNAL" })
+    );
+    expect((await bothMatch.json()).result.decision).toBe("APPROVAL");
+  });
+});

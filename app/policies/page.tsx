@@ -15,17 +15,16 @@ export default function PoliciesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Create-policy form state — a single condition/rule, matching the
-  // spec's own worked example (requestedCost > threshold -> APPROVAL).
-  // Multi-rule policy creation is possible via the API directly; this
-  // minimal UI covers the single most common case.
+  // Create-policy form state. Conditions is now a real array — the
+  // backend has supported multi-condition (AND) rules since Phase 2, but
+  // this form only ever exposed one row. Closing that gap: several
+  // genuinely meaningful policies (e.g. "sensitive data AND leaving
+  // externally") need two conditions together, not one.
   const [policyId, setPolicyId] = useState("");
   const [name, setName] = useState("");
   const [scope, setScope] = useState("global");
   const [defaultDeny, setDefaultDeny] = useState(false);
-  const [field, setField] = useState("requestedCost");
-  const [op, setOp] = useState<ConditionOperator>("gt");
-  const [value, setValue] = useState("1.0");
+  const [conditions, setConditions] = useState([{ field: "requestedCost", op: "gt" as ConditionOperator, value: "1.0" }]);
   const [decision, setDecision] = useState<GovernanceDecision>("APPROVAL");
   const [reason, setReason] = useState("");
 
@@ -50,9 +49,24 @@ export default function PoliciesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminKey]);
 
+  function updateCondition(index: number, patch: Partial<{ field: string; op: ConditionOperator; value: string }>) {
+    setConditions((prev) => prev.map((c, i) => (i === index ? { ...c, ...patch } : c)));
+  }
+
+  function addCondition() {
+    setConditions((prev) => [...prev, { field: "", op: "eq" as ConditionOperator, value: "" }]);
+  }
+
+  function removeCondition(index: number) {
+    setConditions((prev) => prev.filter((_, i) => i !== index));
+  }
+
   async function createPolicy() {
     setError(null);
-    const numericValue = Number(value);
+    const parsedConditions = conditions.map((c) => {
+      const numericValue = Number(c.value);
+      return { field: c.field, op: c.op, value: isNaN(numericValue) || c.value.trim() === "" ? c.value : numericValue };
+    });
     const res = await fetch("/api/policies", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...adminHeaders },
@@ -61,7 +75,7 @@ export default function PoliciesPage() {
         name,
         scope,
         defaultDeny,
-        rules: [{ conditions: [{ field, op, value: isNaN(numericValue) ? value : numericValue }], decision, reason }],
+        rules: [{ conditions: parsedConditions, decision, reason }],
       }),
     });
     const data = await res.json();
@@ -72,6 +86,7 @@ export default function PoliciesPage() {
     setPolicyId("");
     setName("");
     setReason("");
+    setConditions([{ field: "requestedCost", op: "gt" as ConditionOperator, value: "1.0" }]);
     loadPolicies();
   }
 
@@ -112,7 +127,7 @@ export default function PoliciesPage() {
       <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
 
       <div className="border border-line rounded-lg bg-surface p-5 mb-8">
-        <p className="text-ink text-sm font-medium mb-3">Create a policy (single rule)</p>
+        <p className="text-ink text-sm font-medium mb-3">Create a policy (single rule, one or more AND conditions)</p>
         <div className="grid grid-cols-2 gap-3 mb-3">
           <input value={policyId} onChange={(e) => setPolicyId(e.target.value)} placeholder="policy-id (slug)" className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink" />
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Display name" className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink" />
@@ -122,22 +137,53 @@ export default function PoliciesPage() {
             Default-deny (protected scope)
           </label>
         </div>
-        <p className="text-xs font-mono text-ink-faint uppercase tracking-wide mb-2">Rule condition</p>
-        <div className="grid grid-cols-4 gap-3 mb-3">
-          <input value={field} onChange={(e) => setField(e.target.value)} placeholder="field (e.g. requestedCost)" className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink font-mono" />
-          <select value={op} onChange={(e) => setOp(e.target.value as ConditionOperator)} className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink">
-            {OPERATORS.map((o) => <option key={o} value={o}>{o}</option>)}
-          </select>
-          <input value={value} onChange={(e) => setValue(e.target.value)} placeholder="value" className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink font-mono" />
+        <div className="flex items-center justify-between mb-2">
+          <p className="text-xs font-mono text-ink-faint uppercase tracking-wide">Rule conditions (ALL must match — AND)</p>
+          <button onClick={addCondition} className="text-[11px] text-signal hover:underline font-mono">
+            + add condition
+          </button>
+        </div>
+        {conditions.map((c, i) => (
+          <div key={i} className="grid grid-cols-[1fr_120px_1fr_auto] gap-3 mb-2 items-center">
+            <input
+              value={c.field}
+              onChange={(e) => updateCondition(i, { field: e.target.value })}
+              placeholder="field (e.g. requestedCost)"
+              className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink font-mono"
+            />
+            <select
+              value={c.op}
+              onChange={(e) => updateCondition(i, { op: e.target.value as ConditionOperator })}
+              className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink"
+            >
+              {OPERATORS.map((o) => <option key={o} value={o}>{o}</option>)}
+            </select>
+            <input
+              value={c.value}
+              onChange={(e) => updateCondition(i, { value: e.target.value })}
+              placeholder="value"
+              className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink font-mono"
+            />
+            <button
+              onClick={() => removeCondition(i)}
+              disabled={conditions.length === 1}
+              className="text-risk hover:underline text-xs font-mono disabled:opacity-30 disabled:cursor-not-allowed px-2"
+              title={conditions.length === 1 ? "A rule needs at least one condition" : "Remove this condition"}
+            >
+              remove
+            </button>
+          </div>
+        ))}
+        <div className="grid grid-cols-2 gap-3 mb-3 mt-1">
           <select value={decision} onChange={(e) => setDecision(e.target.value as GovernanceDecision)} className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink">
-            {DECISIONS.map((d) => <option key={d} value={d}>{d}</option>)}
+            {DECISIONS.map((d) => <option key={d} value={d}>Decision: {d}</option>)}
           </select>
         </div>
         <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason shown in the audit trail" className="w-full bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink mb-3" />
         {error && <p className="text-risk text-xs mb-2">{error}</p>}
         <button
           onClick={createPolicy}
-          disabled={!policyId || !name || !reason}
+          disabled={!policyId || !name || !reason || conditions.some((c) => !c.field || c.value.trim() === "")}
           className="bg-signal hover:bg-signal-dim disabled:opacity-40 text-[#1A1305] text-sm font-semibold rounded px-4 py-2 transition-colors"
         >
           Create policy

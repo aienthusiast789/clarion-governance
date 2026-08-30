@@ -525,6 +525,28 @@ side effects, not just trusting the code.
 
 **This completes all six phases of `Clarion_MVP_Six_Features_Implementation_Spec.docx`.**
 
+## Multi-condition policies in the Policies UI, and a real bug found while verifying it
+
+The Policy Engine has supported multi-condition (AND) rules since Phase 2, but the Policies
+page form only ever exposed a single condition row — several genuinely meaningful policies
+(e.g. "sensitive data detected AND it's leaving via SEND_EXTERNAL") need two conditions
+together, not one. The form now supports adding/removing condition rows freely, submitting
+the full array to the same backend that already handled this correctly.
+
+**A real, previously-hidden bug found while live-testing this**: the dry-run endpoint
+hardcoded `actionType: "model_call"` and never read `toolActionClass`, `toolId`, or
+`destination` from the request at all — meaning it was structurally incapable of testing any
+`tool_call` policy, including the exact multi-condition example above. This has been true
+since Phase 3 added `toolActionClass` as a condition field; nobody had tried to dry-run a
+tool-call policy through this endpoint until now, so it went uncaught. Found via a live test
+that should have returned `APPROVAL` and returned `ALLOW` instead. Fixed to genuinely accept
+and forward the fields it was silently dropping, with two new regression tests — one
+confirming tool_call dry-runs work at all, one confirming true AND semantics (a request
+matching only one of two conditions correctly does NOT trigger the policy; matching both
+does) — plus a live re-verification of the exact original failing scenario, now correct.
+
+2 new tests, 178 total, all passing.
+
 ## Testing
 
 ```bash

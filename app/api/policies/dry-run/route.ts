@@ -25,7 +25,16 @@ export async function POST(req: NextRequest) {
     actor: "dry-run",
     agentId: body.agentId,
     environment: (body.environment as AgentEnvironment) ?? "production",
-    actionType: "model_call",
+    // Was hardcoded to "model_call" — meaning this endpoint could never
+    // actually test a tool_call policy at all, even though the Policy
+    // Engine has supported toolActionClass as a condition field since
+    // Phase 3. Found via a live test that should have triggered APPROVAL
+    // and didn't. Now genuinely configurable, defaulting to model_call
+    // only when the caller doesn't specify otherwise.
+    actionType: body.actionType === "tool_call" ? "tool_call" : "model_call",
+    toolActionClass: body.toolActionClass,
+    toolId: body.toolId,
+    destination: body.destination,
     modelId: body.modelId,
     requestedCost: body.requestedCost,
     dataClasses: body.dataClasses,
