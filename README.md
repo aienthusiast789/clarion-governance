@@ -547,6 +547,30 @@ does) — plus a live re-verification of the exact original failing scenario, no
 
 2 new tests, 178 total, all passing.
 
+## Live console now checks back on pending approvals
+
+Found via a real report: after approving a request on the Approvals page, navigating back
+to the Live console showed nothing — an empty "send a request" state, no trace, no record of
+what happened. Root cause: `GET /api/approvals/{id}` (the status-check endpoint) has existed
+since Phase 4, but the Playground was never actually wired to call it. Once a request hit
+`approval_required`, the page showed the warning and simply stopped — the Playground's React
+state is entirely client-side and resets on navigation, and nothing ever polled to learn the
+eventual outcome.
+
+Fixed with a real polling loop: once a request needs approval, the page checks
+`GET /api/approvals/{id}` every 4 seconds. If it's approved, the REAL execution result (the
+actual trace, actual cost — not a reconstruction) replaces the pending message automatically,
+no page refresh needed. If rejected or expired, a clear message shows who decided it and why,
+instead of silently going back to an empty state.
+
+Verified live against the real backend contract this depends on, not just the frontend code:
+confirmed `GET /api/approvals/{id}` returns `status: "pending"` while waiting, `status:
+"approved"` with a genuine `executionResult.event` (real cost included) once approved, and
+`status: "rejected"` with `decidedBy`/`decisionNote` populated for the other outcome —
+exactly the shape the new polling logic depends on. No test changes needed — this is
+frontend-only, and relies entirely on an endpoint whose behavior was already covered by
+Phase 4's tests. All 178 tests still pass.
+
 ## Testing
 
 ```bash

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PipelineEvent } from "@/lib/types";
 import { PipelineTrace } from "@/components/PipelineTrace";
 
@@ -44,6 +44,7 @@ export default function Playground() {
   const [spawnBlocked, setSpawnBlocked] = useState<{ reason: string } | null>(null);
   const [policyBlocked, setPolicyBlocked] = useState<{ reason: string; policyId: string | null } | null>(null);
   const [approvalPending, setApprovalPending] = useState<{ reason: string; approvalId: string } | null>(null);
+  const [approvalResolution, setApprovalResolution] = useState<{ status: string; decidedBy: string | null; note: string | null } | null>(null);
   const [spawnLog, setSpawnLog] = useState<{ depth: number; cost: number; blocked: boolean; reason?: string }[]>([]);
   const [spawning, setSpawning] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -147,18 +148,22 @@ export default function Playground() {
         setSpawnBlocked(null);
         setPolicyBlocked(null);
         setApprovalPending(null);
+        setApprovalResolution(null);
       } else if (data.status === "spawn_blocked") {
         setSpawnBlocked({ reason: data.subagent.blockReason });
         setClarifyQuestion(null);
         setPolicyBlocked(null);
         setApprovalPending(null);
+        setApprovalResolution(null);
       } else if (data.status === "policy_blocked") {
         setPolicyBlocked({ reason: data.policy.reason, policyId: data.policy.policyId });
         setClarifyQuestion(null);
         setSpawnBlocked(null);
         setApprovalPending(null);
+        setApprovalResolution(null);
       } else if (data.status === "approval_required") {
         setApprovalPending({ reason: data.policy.reason, approvalId: data.approvalId });
+        setApprovalResolution(null);
         setClarifyQuestion(null);
         setSpawnBlocked(null);
         setPolicyBlocked(null);
@@ -168,6 +173,7 @@ export default function Playground() {
         setSpawnBlocked(null);
         setPolicyBlocked(null);
         setApprovalPending(null);
+        setApprovalResolution(null);
         setSpawnLog([]);
       } else {
         setError(data.error || "Unexpected response");
@@ -178,6 +184,41 @@ export default function Playground() {
       setLoading(false);
     }
   }
+
+  // Polls for the outcome of a pending approval — without this, the page
+  // shows "approval required" and then never learns what happened, even
+  // after someone approves or rejects it on the Approvals page. The
+  // check-status endpoint (GET /api/approvals/{id}) already existed from
+  // Phase 4; this is what was missing to actually use it here.
+  useEffect(() => {
+    if (!approvalPending) return;
+    const approvalId = approvalPending.approvalId;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/approvals/${approvalId}`);
+        if (!res.ok) return; // transient error — try again on the next tick rather than giving up
+        const data = await res.json();
+        const approval = data.approval;
+        if (!approval || approval.status === "pending") return; // still waiting
+
+        clearInterval(interval);
+        setApprovalPending(null);
+
+        if (approval.status === "approved" && approval.executionResult?.event) {
+          // The real thing happened — show the genuine trace, exactly as
+          // if it had completed normally, since it did.
+          setResult(approval.executionResult.event);
+        } else {
+          setApprovalResolution({ status: approval.status, decidedBy: approval.decidedBy, note: approval.decisionNote });
+        }
+      } catch {
+        // Network hiccup — stay silent and let the next tick retry.
+      }
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [approvalPending]);
 
   async function simulateSpawns() {
     if (!result) return;
@@ -371,9 +412,24 @@ export default function Playground() {
               <a href="/approvals" className="text-signal hover:underline">
                 Approvals
               </a>{" "}
-              page — approving actually runs this exact request for real.
+              page — approving actually runs this exact request for real. This page checks back automatically every
+              few seconds and will show the real result here once it's decided — no need to refresh.
             </p>
             <p className="text-ink-faint text-xs font-mono mt-2">approval id: {approvalPending.approvalId}</p>
+          </div>
+        )}
+
+        {approvalResolution && (
+          <div className={`border rounded-lg p-4 mb-4 ${approvalResolution.status === "rejected" ? "border-risk/30 bg-risk/10" : "border-ink-faint/30 bg-elevated"}`}>
+            <p className={`text-sm font-medium mb-1 ${approvalResolution.status === "rejected" ? "text-risk" : "text-ink-dim"}`}>
+              {approvalResolution.status === "rejected" ? "Request rejected — nothing ran" : "Request expired before anyone reviewed it — nothing ran"}
+            </p>
+            {approvalResolution.decidedBy && (
+              <p className="text-ink-faint text-xs">
+                Decided by {approvalResolution.decidedBy}
+                {approvalResolution.note ? `: "${approvalResolution.note}"` : ""}
+              </p>
+            )}
           </div>
         )}
 
