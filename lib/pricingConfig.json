@@ -2,6 +2,7 @@
   "lastVerified": "2026-08-23",
   "source": "https://platform.claude.com/docs/en/about-claude/pricing",
   "note": "No official Anthropic pricing API exists — this file is refreshed out-of-band (manually, or via a scheduled Claude Cowork task) rather than fetched live by the running app. See docs/DOCUMENTATION.md for why.",
+  "contextWindowSource": "https://platform.claude.com/docs/en/models/overview — Haiku 4.5 has a 200K token context window; Sonnet 5 and Opus 4.8 (4.6-generation and later) both include the full 1M token window. Verified 2026-08-31, same manual-refresh convention as the rates below.",
   "cache": {
     "write5mMultiplier": 1.25,
     "readMultiplier": 0.1,
@@ -16,19 +17,22 @@
       "model": "claude-haiku-4-5-20251001",
       "label": "Claude Haiku 4.5",
       "inputPerM": 1.0,
-      "outputPerM": 5.0
+      "outputPerM": 5.0,
+      "contextWindow": 200000
     },
     "sonnet": {
       "model": "claude-sonnet-5",
       "label": "Claude Sonnet 5",
       "inputPerM": 2.0,
-      "outputPerM": 10.0
+      "outputPerM": 10.0,
+      "contextWindow": 1000000
     },
     "opus": {
       "model": "claude-opus-4-8",
       "label": "Claude Opus 4.8",
       "inputPerM": 5.0,
-      "outputPerM": 25.0
+      "outputPerM": 25.0,
+      "contextWindow": 1000000
     }
   }
 }

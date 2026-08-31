@@ -1,5 +1,5 @@
 import { RouterDecision, EffortLevel } from "./types";
-import { MODEL_CONFIG } from "./pricing";
+import { MODEL_CONFIG, estimateTokens } from "./pricing";
 
 /**
  * Heuristic complexity router. This is intentionally rule-based rather than
@@ -16,6 +16,12 @@ import { MODEL_CONFIG } from "./pricing";
  * In a production version this scoring would be backed by a small trained
  * classifier and/or evaluation data. The heuristic here is a legible
  * starting point.
+ *
+ * One targeted refinement beyond the original heuristic: a prompt that's
+ * long mainly because it's bulk, repetitive list-like data (not genuinely
+ * dense reasoning) doesn't get the usual length-based score bump — see
+ * scoreComplexity's "looksLikeBulkData" check. Full rationale and a
+ * worked example are in docs/DOCUMENTATION.md Section 6.
  */
 
 const HIGH_COMPLEXITY_SIGNALS = [
@@ -55,20 +61,36 @@ function scoreComplexity(text: string): number {
   let score = 0;
 
   const words = text.split(/\s+/).filter(Boolean).length;
-  if (words > 120) score += 2;
+  const codeSignals = (text.match(/```|function |class |def |import |select \*|const |=>/g) || []).length;
+  const highSignalCount = HIGH_COMPLEXITY_SIGNALS.filter((signal) => text.includes(signal)).length;
+  const stepMarkers = (text.match(/\n\s*[-*\d]/g) || []).length;
+
+  /**
+   * "Large workload isn't automatically complex" — a prompt that's long
+   * mainly because it's a big volume of repetitive, list-like data (many
+   * numbered/bulleted line items — e.g. "capitalize each of these 200
+   * names") shouldn't get the same length-based score bump as a prompt
+   * that's long because it's genuinely dense reasoning. Detected as a
+   * high step-marker count with no accompanying code or high-complexity
+   * signal — the same signals already computed above, not new detection
+   * machinery. When that's true, the length bonus is capped rather than
+   * removed entirely, since a very long prompt is still somewhat more
+   * demanding than a short one even if it's not more complex — this only
+   * stops sheer bulk from single-handedly reaching the same score a
+   * genuinely complex prompt would.
+   */
+  const looksLikeBulkData = stepMarkers > 15 && codeSignals === 0 && highSignalCount === 0;
+
+  if (words > 120) score += looksLikeBulkData ? 0 : 2;
   else if (words > 40) score += 1;
 
-  const codeSignals = (text.match(/```|function |class |def |import |select \*|const |=>/g) || []).length;
   if (codeSignals > 0) score += 2;
+  score += highSignalCount * 2;
 
-  for (const signal of HIGH_COMPLEXITY_SIGNALS) {
-    if (text.includes(signal)) score += 2;
-  }
   for (const signal of LOW_COMPLEXITY_SIGNALS) {
     if (text.includes(signal)) score -= 2;
   }
 
-  const stepMarkers = (text.match(/\n\s*[-*\d]/g) || []).length;
   if (stepMarkers > 2) score += 1;
 
   return score;
@@ -93,7 +115,22 @@ export function routeRequest(prompt: string): RouterDecision {
   const score = scoreComplexity(text);
   const { effort, reason: effortReason } = pickEffort(score);
 
-  if (score <= -1) {
+  /**
+   * A real, previously-uncaught gap: this router scored requests purely
+   * on reasoning complexity and never checked whether the prompt actually
+   * FITS inside the tier it was about to pick. Haiku 4.5 has a 200K token
+   * context window; Sonnet 5 and Opus 4.8 both have 1M (see
+   * pricingConfig.json's contextWindowSource). A request could score as
+   * "simple" — no complexity keywords — while genuinely containing more
+   * text than Haiku can accept at all, and the real API call would fail
+   * outright on a context-window violation that had nothing to do with
+   * how hard the task was. This check runs before the complexity-based
+   * tier decision below, not instead of it.
+   */
+  const estimatedInputTokens = estimateTokens(prompt);
+  const exceedsHaikuContext = estimatedInputTokens > MODEL_CONFIG.haiku.contextWindow;
+
+  if (score <= -1 && !exceedsHaikuContext) {
     return {
       tier: "haiku",
       model: MODEL_CONFIG.haiku.model,
@@ -108,6 +145,16 @@ export function routeRequest(prompt: string): RouterDecision {
       tier: "opus",
       model: MODEL_CONFIG.opus.model,
       reason: "High-complexity signals detected (code, architecture, multi-step reasoning)",
+      score,
+      effort,
+      effortReason,
+    };
+  }
+  if (score <= -1 && exceedsHaikuContext) {
+    return {
+      tier: "sonnet",
+      model: MODEL_CONFIG.sonnet.model,
+      reason: `Complexity signals suggested Haiku, but the request (~${estimatedInputTokens.toLocaleString()} estimated tokens) exceeds Haiku's ${MODEL_CONFIG.haiku.contextWindow.toLocaleString()}-token context window — routed to Sonnet instead so the request can actually be processed`,
       score,
       effort,
       effortReason,

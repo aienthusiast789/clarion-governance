@@ -594,6 +594,43 @@ navigating away and back in a real browser tab couldn't be directly exercised he
 fix is verified as correct by contract and by code, not by a literal click-through. All 178
 tests still pass (frontend-only change, no test updates needed).
 
+## Model router: a context-window fit check, ported from the ChatGPT-suggested router evaluation
+
+Checked the router against Anthropic's own current docs (Models overview, Choosing the right
+model) specifically for anything the hand-tuned heuristic might be missing. Two real findings,
+one already correctly handled, one genuinely new:
+
+**Already correct, just confirmed**: `effortForTier()` already refuses to send the `effort`
+parameter to Haiku, with a comment noting Haiku doesn't document support for it — the fresh
+docs confirm this precisely ("Default effort: Not supported" for Haiku 4.5, `high` for every
+other current model).
+
+**A real, previously-uncaught gap, now fixed**: the router scored requests purely on reasoning
+complexity and never checked whether a prompt actually *fits* inside the tier it was about to
+pick. Haiku 4.5 has a 200K token context window; Sonnet 5 and Opus 4.8 both have 1M. A request
+could score as "simple" — no complexity keywords — while genuinely containing more text than
+Haiku can accept at all, and the real API call would have failed outright on a context-window
+violation unrelated to how hard the task was. `pricingConfig.json` now carries each tier's
+real context window (sourced and dated the same way the pricing rates already are), and
+`routeRequest()` checks fit *before* the complexity-based tier decision — a request that would
+otherwise route to Haiku but doesn't fit gets redirected to Sonnet instead, with a reason that
+says exactly why.
+
+**A real bug caught in the test itself, not the code being tested**: the first version of the
+test used the wrong token-estimation formula to construct an oversized prompt — assuming the
+same word-count heuristic the complexity *scorer* uses internally, when the actual
+`estimateTokens()` (from `lib/pricing.ts`) is character-length ÷ 4, a completely separate
+calculation. The test silently failed to exceed the threshold at all. Caught by actually
+running it and seeing the assertion fail, not by rereading the code and assuming it was
+right — fixed by rebuilding the oversized prompt against the real formula.
+
+Verified live end-to-end on the real running server, not just in tests: a genuinely huge
+(~312K estimated token) low-complexity prompt correctly redirected to Sonnet with the exact
+expected reason text, and a normal-sized low-complexity prompt confirmed still routing to
+Haiku exactly as before — the fix doesn't over-apply.
+
+2 new tests, 182 total, all passing.
+
 ## Testing
 
 ```bash

@@ -13,10 +13,10 @@ import pricingConfig from "./pricingConfig.json";
  */
 export const MODEL_CONFIG: Record<
   ModelTier,
-  { model: string; label: string; inputPerM: number; outputPerM: number }
+  { model: string; label: string; inputPerM: number; outputPerM: number; contextWindow: number }
 > = pricingConfig.rates as Record<
   ModelTier,
-  { model: string; label: string; inputPerM: number; outputPerM: number }
+  { model: string; label: string; inputPerM: number; outputPerM: number; contextWindow: number }
 >;
 
 export const PRICING_LAST_VERIFIED = pricingConfig.lastVerified;

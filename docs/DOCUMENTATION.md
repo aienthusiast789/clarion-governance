@@ -288,12 +288,23 @@ any external benchmark or Anthropic guideline — see the honest caveat below).
 
 | Signal | Score impact |
 |---|---|
-| Prompt > 120 words | +2 |
+| Prompt > 120 words | +2 — **except** when the prompt looks like bulk list-like data (see below), where this is capped at +0 |
 | Prompt 41–120 words | +1 |
 | Contains code syntax (`` ``` ``, `function`, `class`, `def`, `import`, `const`, `=>`, `select *`) | +2 |
 | Each high-complexity keyword — *architect, refactor, debug, algorithm, database schema, security, vulnerability, multi-step, reasoning, prove, root cause, migrate, compare and contrast, strategy, design a system* | +2 each |
 | Each low-complexity keyword — *rewrite, shorten, summarize, fix typo, translate, reformat, email, tone, capitalize, spellcheck, list, yes or no* | −2 each |
 | More than 2 list/bullet markers | +1 |
+
+**"Large workload isn't automatically complex"** — a prompt that's long mainly because it
+contains a big volume of repetitive, list-like data (e.g. "capitalize each of these 200
+names," pasted as 200 numbered lines) shouldn't get the same length-based score bump as a
+prompt that's long because it's genuinely dense reasoning. Detected as more than 15 list/step
+markers with no accompanying code signal and no high-complexity keyword — when that's true,
+the length bonus is capped at +0 rather than the usual +2, since sheer volume of simple items
+shouldn't single-handedly push a request toward a more expensive model. This is a targeted
+exception, not a general discount: a long list that *also* contains a real complexity signal
+(a code block, "refactor," "vulnerability," etc.) is routed normally — see the regression test
+in `test/lib/router.test.ts` that specifically confirms this doesn't over-apply.
 
 ### Table 1 — model tier
 
