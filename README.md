@@ -708,6 +708,53 @@ assumed.
 All 186 tests still pass (frontend-only change; the backend contract it depends on was already
 covered).
 
+## Nav: Pricing, Prompt Examples, and Integrations grouped under a "Reference" dropdown
+
+Scoped as the lower-risk half of a two-part nav reorganization discussed — this covers just
+the read-only reference pages (rates, sample prompts, integration docs); the admin-page
+grouping (Policies, Tools, Simulator, API Keys) was deliberately left for a separate decision.
+
+Built as a genuinely reusable `NavDropdown` component (real click-outside-to-close handling,
+active-state styling that highlights the group heading even while collapsed if the current
+page is one of its items) — not a one-off, specifically so a second grouping later can reuse
+the identical behavior rather than a subtly different second implementation.
+
+Nothing about the three pages themselves changed — same routes, same content, same everything
+except how they're reached. `NavLinks` renders on every page via the root layout, so this was
+verified accordingly: confirmed server-side that the dropdown starts genuinely closed (the
+three reference links are not present in the initial HTML at all, only the "Reference" toggle
+itself), that all direct nav items are unaffected, and that visiting `/pricing` directly
+correctly shows the "Reference" heading in its active state even while the dropdown stays
+collapsed — proving the active-group logic works independent of open/closed state.
+
+One honest limitation: this sandbox has no headless browser, so the actual click-to-open and
+click-outside-to-close interactions could not be directly exercised here — verified structurally
+(clean compile, correct conditional rendering, correct active-state logic) rather than by
+watching a real click happen.
+
+All 186 tests still pass (pure UI/nav change, no backend logic touched).
+
+## Nav: an "Admin" dropdown for Tools, Simulator, and API Keys — the lower-risk half of Option A
+
+The other half of the nav reorganization discussed. Of the two ways to do this — consolidate
+everything admin-related (including moving Policies out of primary nav) into one menu, or add
+the new grouping without touching anything already working — this is deliberately the second,
+lower-risk version. Policies stays exactly where it is in primary nav; only three previously
+URL-only pages (Tools, Simulator, API Keys) become discoverable, nothing existing is relocated
+or removed.
+
+Reuses the exact same `NavDropdown` component built for the Reference grouping — this is
+precisely why that component was built generically rather than as a one-off: a second grouping
+needed zero new interaction logic, just a second items list and a second render call.
+
+Verified the same way as the Reference dropdown, and specifically confirmed the two dropdowns
+operate independently: both "Reference" and "Admin" labels render, Policies is still a direct
+top-level link exactly as before, the three admin items are correctly absent from the initial
+HTML (both dropdowns start closed), and visiting `/tools` directly correctly shows the "Admin"
+heading in its active state without affecting the Reference dropdown's state at all.
+
+All 186 tests still pass (pure UI/nav change, no backend logic touched).
+
 ## Testing
 
 ```bash
