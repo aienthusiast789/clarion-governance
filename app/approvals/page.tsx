@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/Badge";
-import { ApprovalRecord } from "@/lib/types";
+import { ApprovalRecord, HeldResponseRecord } from "@/lib/types";
 import { useAdminKey } from "@/lib/useAdminKey";
 import { AdminKeyInput } from "@/components/AdminKeyInput";
 
 export default function ApprovalsPage() {
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
+  const [heldResponses, setHeldResponses] = useState<HeldResponseRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [decidedBy, setDecidedBy] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -26,6 +27,12 @@ export default function ApprovalsPage() {
       setNeedsAdmin(false);
       const data = await res.json();
       if (res.ok) setApprovals(data.approvals);
+
+      const heldRes = await fetch("/api/held-responses", { headers: adminHeaders });
+      if (heldRes.ok) {
+        const heldData = await heldRes.json();
+        setHeldResponses(heldData.heldResponses);
+      }
     } finally {
       setLoading(false);
     }
@@ -63,6 +70,25 @@ export default function ApprovalsPage() {
       } else {
         setLastResult({ approvalId, text: "Rejected" });
       }
+      await load();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function decideHeldResponse(id: string, decision: "released" | "rejected") {
+    if (!decidedBy.trim()) {
+      alert("Enter your name/identity first — this decision must be traceable to a specific human.");
+      return;
+    }
+    setBusyId(id);
+    try {
+      await fetch(`/api/held-responses/${id}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...adminHeaders },
+        body: JSON.stringify({ decision, decidedBy }),
+      });
+      setLastResult({ approvalId: id, text: decision === "released" ? "Response released to the original caller" : "Response permanently withheld" });
       await load();
     } finally {
       setBusyId(null);
@@ -153,6 +179,57 @@ export default function ApprovalsPage() {
                   className="bg-risk/20 hover:bg-risk/30 disabled:opacity-40 text-risk text-sm font-medium rounded px-4 py-1.5 transition-colors"
                 >
                   Reject
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <h2 className="text-ink text-base font-medium mt-10 mb-1">Held responses — destructive-action review</h2>
+      <p className="text-ink-dim text-sm mb-6 max-w-2xl">
+        The model already generated these responses, and the cost was already spent — a policy just flagged the
+        generated text itself as describing a destructive action (a delete, a force-push, a mass send) before
+        handing it back to the caller. Releasing hands over the exact response that already exists; nothing is
+        re-run. Gateway only — Pre-flight and MCP never let Clarion see the generated response at all, so this
+        review can&apos;t exist for those integrations. Source:{" "}
+        <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">lib/heldResponses.ts</code>.
+      </p>
+
+      {heldResponses.length === 0 ? (
+        <p className="text-ink-faint text-sm">No responses currently held for review.</p>
+      ) : (
+        <div className="space-y-3">
+          {heldResponses.map((h) => (
+            <div key={h.id} className="border border-line rounded-lg bg-surface p-5">
+              <div className="flex items-start justify-between mb-3">
+                <div>
+                  <div className="flex items-center gap-2 mb-1">
+                    <Badge tone="warn">HELD</Badge>
+                    <span className="text-ink font-mono text-sm">{h.agentId}</span>
+                    <span className="text-ink-faint text-xs font-mono">cost already spent: ${h.costUsd.toFixed(6)}</span>
+                  </div>
+                  <p className="text-ink-dim text-sm mb-1">{h.reason}</p>
+                  <p className="text-ink-faint text-xs font-mono">
+                    flagged: {h.actionFlags.map((f) => f.category).join(", ")}
+                  </p>
+                </div>
+                <span className="text-ink-faint text-xs font-mono whitespace-nowrap">{timeRemaining(h.expiresAt)}</span>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => decideHeldResponse(h.id, "released")}
+                  disabled={busyId === h.id}
+                  className="bg-safe/20 hover:bg-safe/30 disabled:opacity-40 text-safe text-sm font-medium rounded px-4 py-1.5 transition-colors"
+                >
+                  {busyId === h.id ? "Working…" : "Release to caller"}
+                </button>
+                <button
+                  onClick={() => decideHeldResponse(h.id, "rejected")}
+                  disabled={busyId === h.id}
+                  className="bg-risk/20 hover:bg-risk/30 disabled:opacity-40 text-risk text-sm font-medium rounded px-4 py-1.5 transition-colors"
+                >
+                  Withhold permanently
                 </button>
               </div>
             </div>

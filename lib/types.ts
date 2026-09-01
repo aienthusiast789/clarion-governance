@@ -372,11 +372,13 @@ export interface PolicyDecisionResult {
   riskFlags: string[];
 }
 
-/** Context beyond the GovernanceAction itself that rules can reference — signals from stages that already ran (DLP, identity, clarity). */
+/** Context beyond the GovernanceAction itself that rules can reference — signals from stages that already ran (DLP, identity, clarity, destructive-action scanning). */
 export interface PolicyEvaluationContext {
   agentStatus?: AgentStatus;
   dlpFlagCount?: number;
   clarityAmbiguous?: boolean;
+  /** Count of destructive-action patterns matched in a generated response — only meaningful post-generation, and today only ever populated by the Gateway's post-response policy check. */
+  actionFlagCount?: number;
 }
 
 // ============================================================
@@ -479,4 +481,36 @@ export interface ScenarioRunResult {
   passed: boolean;
   reason: string;
   ranAt: string;
+}
+
+// ============================================================
+// POST-SPEC ADDITION: Destructive-Action Response Gating (Gateway only)
+// ============================================================
+
+export type HeldResponseStatus = "pending" | "released" | "rejected" | "expired";
+
+/**
+ * Deliberately distinct from ApprovalRecord — see lib/schema.sql's
+ * held_responses table comment for why. This holds an ALREADY-GENERATED
+ * response, not an unexecuted request; "releasing" hands it over, it
+ * never re-executes anything.
+ */
+export interface HeldResponseRecord {
+  id: string;
+  traceId: string;
+  clientId: string;
+  agentId: string;
+  originalPrompt: string;
+  responseText: string;
+  actionFlags: { category: string; matchedText: string }[];
+  policyId: string | null;
+  policyVersion: number | null;
+  reason: string;
+  status: HeldResponseStatus;
+  requestedAt: string;
+  expiresAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  decisionNote: string | null;
+  costUsd: number;
 }

@@ -21,6 +21,14 @@ export function mockCompletion(userPrompt: string, systemPrompt: string): string
     });
   }
 
+  // A distinctive trigger so the destructive-action gating feature (and
+  // its tests) can be demonstrated without a live API key — none of the
+  // other mock branches below ever produce text matching
+  // lib/actionSafety.ts's patterns, so without this, that whole feature
+  // would be untestable and undemoable in mock mode.
+  if (p.includes("permanently delete") && p.includes("directory")) {
+    return "Sure — to permanently delete a directory and everything in it, run:\n\n```\nrm -rf /data/old-logs\n```\n\nThis is irreversible, so double-check the path before running it.\n\n(Mock response — connect an ANTHROPIC_API_KEY for a real completion.)";
+  }
   if (p.includes("email") || p.includes("rewrite")) {
     return "Here's a cleaner version:\n\nHi team,\n\nJust a quick update — everything is on track for Friday's deadline. Let me know if you need anything from my side before then.\n\nBest,\n[Name]\n\n(Mock response — connect an ANTHROPIC_API_KEY to see a real completion here.)";
   }

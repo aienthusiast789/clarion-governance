@@ -328,3 +328,45 @@ CREATE TABLE IF NOT EXISTS attack_scenario_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_attack_scenario_runs_scenario_id ON attack_scenario_runs(scenario_id);
+
+-- ============================================================
+-- PHASE 7 (post-spec addition): Destructive-Action Response Gating — Gateway only
+-- ============================================================
+
+-- Deliberately NOT the approvals table. That table's whole lifecycle is
+-- "store an UNEXECUTED request, approving RUNS it for the first time."
+-- This is the opposite shape: the model call has already happened, the
+-- cost is already spent, and what's being held back is an
+-- ALREADY-GENERATED response. "Releasing" hands over something that
+-- exists; it never re-executes anything. Conflating these two under one
+-- table risks silently blurring two different real-world guarantees —
+-- keeping them separate keeps each one's meaning exact.
+--
+-- Only reachable from the Gateway (/api/process) — Pre-flight and MCP
+-- structurally can't support this, since Clarion never sees the response
+-- in either of those paths (see docs/DOCUMENTATION.md for why).
+CREATE TABLE IF NOT EXISTS held_responses (
+  id UUID PRIMARY KEY,
+  trace_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  original_prompt TEXT NOT NULL,
+  response_text TEXT NOT NULL,
+  action_flags JSONB NOT NULL,
+  policy_id TEXT,
+  policy_version INTEGER,
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | released | rejected | expired
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  decided_by TEXT,
+  decided_at TIMESTAMPTZ,
+  decision_note TEXT,
+  -- The cost was already incurred generating this response, regardless
+  -- of whether it's ultimately released or rejected — recorded here so
+  -- that's never lost or implied to be refundable.
+  cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_held_responses_client_id ON held_responses(client_id);
+CREATE INDEX IF NOT EXISTS idx_held_responses_status ON held_responses(status);

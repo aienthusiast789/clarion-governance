@@ -19,6 +19,7 @@ import { evaluatePolicyEngine } from "@/lib/policyEngine";
 import { GovernanceAction, PolicyDecisionResult } from "@/lib/types";
 import { estimateTokens } from "@/lib/pricing";
 import { createApprovalRequest, getApproval, hashRequestBody } from "@/lib/approvals";
+import { createHeldResponse } from "@/lib/heldResponses";
 
 /** Only Sonnet/Opus tiers document effort support; Haiku doesn't, so never send it there. */
 function effortForTier(tier: string, effort: EffortLevel): EffortLevel | undefined {
@@ -361,6 +362,79 @@ export async function POST(req: NextRequest) {
   }
 
   await addEvent(event);
+
+  /**
+   * Post-generation destructive-action check — Gateway only. This is a
+   * SEPARATE policy evaluation from the pre-call one earlier in this
+   * function; actionFlagCount doesn't exist until the response has
+   * actually been generated, so the pre-call check could never have seen
+   * it. Only reachable here: Pre-flight and MCP never see the generated
+   * response at all (the client makes its own call in the Pre-flight
+   * pattern), so this check structurally cannot exist for those paths.
+   *
+   * Skipped entirely when nothing was flagged — any policy meaningfully
+   * targeting actionFlagCount needs it to be greater than zero to ever
+   * match, so there's no real evaluation to skip in the common case, and
+   * this avoids an extra policy lookup on every single completed request.
+   *
+   * "Block" here can only mean withholding the response — the model call
+   * already happened, so the cost is already spent either way. That cost
+   * is recorded honestly on both outcomes below, never as $0.
+   */
+  if (event.actionFlags.length > 0) {
+    const postGenAction = { ...baseGovernanceAction(), modelId: event.router.model, requestedCost: event.costUsd };
+    const postGenPolicyResult = await evaluatePolicyEngine(postGenAction, {
+      agentStatus: agent.status,
+      dlpFlagCount: event.flags.length,
+      actionFlagCount: event.actionFlags.length,
+    });
+
+    if (postGenPolicyResult.decision === "BLOCK") {
+      await recordGovernanceEvent({
+        traceId,
+        parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
+        clientId: auth.clientId!,
+        agentId,
+        eventType: "model_call_completed",
+        action: postGenAction,
+        decision: "BLOCK",
+        policyId: postGenPolicyResult.policyId ?? undefined,
+        policyVersion: postGenPolicyResult.policyVersion ?? undefined,
+        findings: { reason: postGenPolicyResult.reason, actionFlagCount: event.actionFlags.length, postGeneration: true },
+        costUsd: event.costUsd,
+      });
+      return NextResponse.json({ status: "response_blocked", reason: postGenPolicyResult.reason, traceId, costUsd: event.costUsd });
+    }
+
+    if (postGenPolicyResult.decision === "APPROVAL") {
+      const held = await createHeldResponse({
+        traceId,
+        clientId: auth.clientId!,
+        agentId,
+        originalPrompt: body.prompt,
+        responseText: event.response,
+        actionFlags: event.actionFlags,
+        policyId: postGenPolicyResult.policyId ?? undefined,
+        policyVersion: postGenPolicyResult.policyVersion ?? undefined,
+        reason: postGenPolicyResult.reason,
+        costUsd: event.costUsd,
+      });
+      await recordGovernanceEvent({
+        traceId,
+        parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
+        clientId: auth.clientId!,
+        agentId,
+        eventType: "model_call_completed",
+        action: postGenAction,
+        decision: "APPROVAL",
+        policyId: postGenPolicyResult.policyId ?? undefined,
+        policyVersion: postGenPolicyResult.policyVersion ?? undefined,
+        findings: { reason: postGenPolicyResult.reason, actionFlagCount: event.actionFlags.length, postGeneration: true },
+        costUsd: event.costUsd,
+      });
+      return NextResponse.json({ status: "response_held_for_review", reason: postGenPolicyResult.reason, heldResponseId: held.id, traceId });
+    }
+  }
 
   return NextResponse.json({ status: "completed", event });
 }

@@ -631,6 +631,52 @@ Haiku exactly as before — the fix doesn't over-apply.
 
 2 new tests, 182 total, all passing.
 
+## Destructive-action response gating (Gateway only) — post-spec addition
+
+Scoped and built as discussed: `actionFlagCount` (the count of destructive-action patterns
+already detected in a generated response) is now a real Policy Engine condition field, same
+pattern as `dlpFlagCount`. A policy like `actionFlagCount > 0 -> APPROVAL` genuinely gates a
+generated response before the caller ever sees it.
+
+**Gateway only, by structural necessity, not choice** — Pre-flight and MCP never let Clarion
+see the generated response at all (the client makes its own call directly), so this couldn't
+exist for those integrations regardless of how it was built.
+
+**A genuinely separate mechanism from the existing approvals system, not a variant of it** —
+`held_responses` is its own table with its own lifecycle. The existing `approvals` table
+stores an *unexecuted* request; approving it runs that request for the first time. This holds
+an *already-generated* response; releasing it hands over something that already exists.
+Conflating the two risked blurring what each one actually guarantees, so they were kept
+deliberately separate — same admin-gated decide pattern, same 24-hour expiry, same
+requirement for a named human identity, but two different tables and two different verbs
+(resume-and-execute vs. release-and-hand-over).
+
+**A real safeguard added while building this, not part of the original discussion**: the
+status-polling endpoint never exposes the actual response text until it's genuinely been
+released — verified live, confirming a pending held response returns `null` for its response
+text and only reveals the real content after a human explicitly releases it. Without this,
+"holding" a response would be pointless if the content leaked through the status check itself.
+
+**Cost is always recorded honestly** — the model call has already happened by the time this
+check runs, so the cost is spent either way; both BLOCK and APPROVAL outcomes record the real,
+non-zero cost, never `$0`, confirmed live on both paths.
+
+**A real test-quality bug caught and fixed**: the first version of these tests used a prompt
+that happened to contain the word "code," which made the mock response generator return a
+canned Python snippet instead of anything destructive — all four tests were passing vacuously,
+never actually exercising the new code path. Caught by tracing the actual mock logic rather
+than trusting green checkmarks. Fixed by adding a genuine, deterministic mock trigger for
+destructive content to `lib/mock.ts` — which also makes this feature demoable without a live
+API key, not just testable.
+
+Verified live end-to-end on the real running server: a real destructive-triggering request
+correctly held for review, confirmed not leaking its content before release, released to
+reveal the exact original text, and a separate request under a BLOCK policy correctly withheld
+outright with real cost recorded — all confirmed directly against the Postgres rows, not just
+the API responses.
+
+4 new tests, 186 total, all passing.
+
 ## Testing
 
 ```bash

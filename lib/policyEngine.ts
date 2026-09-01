@@ -64,6 +64,7 @@ function buildValueTable(action: GovernanceAction, context: PolicyEvaluationCont
     agentStatus: context.agentStatus,
     dlpFlagCount: context.dlpFlagCount,
     clarityAmbiguous: context.clarityAmbiguous,
+    actionFlagCount: context.actionFlagCount,
   };
 }
 

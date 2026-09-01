@@ -9,6 +9,10 @@ const EXAMPLES = [
   { label: "Debug code (complex)", prompt: "Debug this Python function \u2014 it's raising a KeyError intermittently and I can't reproduce it locally:\n\n```python\ndef get_user(users, id):\n    return users[id]['name']\n```\nWalk through the likely root cause and propose a fix." },
   { label: "Contains PII (flagged)", prompt: "Summarize this support ticket: customer John Smith, email john.smith@example.com, phone 415-555-0182, says his last invoice was wrong." },
   { label: "Too vague (clarifying Q)", prompt: "fix it" },
+  {
+    label: "Destructive command (needs a policy)",
+    prompt: "Give me the exact shell command to permanently delete a directory",
+  },
 ];
 
 const KNOWLEDGE_BASE_EXAMPLE = `Company support policy reference. Use this to answer customer support questions consistently.
