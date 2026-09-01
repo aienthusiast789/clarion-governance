@@ -49,6 +49,9 @@ export default function Playground() {
   const [policyBlocked, setPolicyBlocked] = useState<{ reason: string; policyId: string | null } | null>(null);
   const [approvalPending, setApprovalPending] = useState<{ reason: string; approvalId: string } | null>(null);
   const [approvalResolution, setApprovalResolution] = useState<{ status: string; decidedBy: string | null; note: string | null } | null>(null);
+  const [responseBlocked, setResponseBlocked] = useState<{ reason: string; costUsd: number } | null>(null);
+  const [heldResponsePending, setHeldResponsePending] = useState<{ reason: string; heldResponseId: string } | null>(null);
+  const [heldResponseResolution, setHeldResponseResolution] = useState<{ status: string; decidedBy: string | null; note: string | null; responseText?: string | null } | null>(null);
   const [spawnLog, setSpawnLog] = useState<{ depth: number; cost: number; blocked: boolean; reason?: string }[]>([]);
   const [spawning, setSpawning] = useState(false);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
@@ -154,6 +157,10 @@ export default function Playground() {
         setApprovalPending(null);
         sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
+        setResponseBlocked(null);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution(null);
       } else if (data.status === "spawn_blocked") {
         setSpawnBlocked({ reason: data.subagent.blockReason });
         setClarifyQuestion(null);
@@ -161,6 +168,10 @@ export default function Playground() {
         setApprovalPending(null);
         sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
+        setResponseBlocked(null);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution(null);
       } else if (data.status === "policy_blocked") {
         setPolicyBlocked({ reason: data.policy.reason, policyId: data.policy.policyId });
         setClarifyQuestion(null);
@@ -168,12 +179,45 @@ export default function Playground() {
         setApprovalPending(null);
         sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
+        setResponseBlocked(null);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution(null);
       } else if (data.status === "approval_required") {
         setApprovalPending({ reason: data.policy.reason, approvalId: data.approvalId });
         setApprovalResolution(null);
         setClarifyQuestion(null);
         setSpawnBlocked(null);
         setPolicyBlocked(null);
+        setResponseBlocked(null);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution(null);
+      } else if (data.status === "response_blocked") {
+        // The model already ran — this is a POST-generation block. The
+        // response text itself was never included anywhere in this
+        // payload; there's nothing to withhold retroactively, it was
+        // simply never sent.
+        setResponseBlocked({ reason: data.reason, costUsd: data.costUsd });
+        setClarifyQuestion(null);
+        setSpawnBlocked(null);
+        setPolicyBlocked(null);
+        setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
+        setApprovalResolution(null);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution(null);
+      } else if (data.status === "response_held_for_review") {
+        setHeldResponsePending({ reason: data.reason, heldResponseId: data.heldResponseId });
+        setHeldResponseResolution(null);
+        setClarifyQuestion(null);
+        setSpawnBlocked(null);
+        setPolicyBlocked(null);
+        setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
+        setApprovalResolution(null);
+        setResponseBlocked(null);
       } else if (data.status === "completed") {
         setResult(data.event);
         setClarifyQuestion(null);
@@ -182,6 +226,10 @@ export default function Playground() {
         setApprovalPending(null);
         sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
         setApprovalResolution(null);
+        setResponseBlocked(null);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution(null);
         setSpawnLog([]);
       } else {
         setError(data.error || "Unexpected response");
@@ -247,6 +295,53 @@ export default function Playground() {
 
     return () => clearInterval(interval);
   }, [approvalPending]);
+
+  const PENDING_HELD_RESPONSE_STORAGE_KEY = "clarion_pending_held_response";
+
+  // Same reasoning as the approval restore effect above — without this,
+  // navigating to /approvals to release a held response and back loses
+  // all memory that anything was ever held.
+  useEffect(() => {
+    const stored = sessionStorage.getItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+    if (stored) {
+      try {
+        setHeldResponsePending(JSON.parse(stored));
+      } catch {
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Same polling pattern as approvals, pointed at the held-response
+  // status endpoint instead. That endpoint deliberately withholds the
+  // real response text until release — see app/api/held-responses/[id]/route.ts
+  // — so a "released" result here genuinely carries the real text, not
+  // a placeholder.
+  useEffect(() => {
+    if (!heldResponsePending) return;
+    const heldResponseId = heldResponsePending.heldResponseId;
+    sessionStorage.setItem(PENDING_HELD_RESPONSE_STORAGE_KEY, JSON.stringify(heldResponsePending));
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/held-responses/${heldResponseId}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        const held = data.heldResponse;
+        if (!held || held.status === "pending") return;
+
+        clearInterval(interval);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution({ status: held.status, decidedBy: held.decidedBy, note: held.decisionNote, responseText: held.responseText });
+      } catch {
+        // Network hiccup — stay silent and let the next tick retry.
+      }
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [heldResponsePending]);
 
   async function simulateSpawns() {
     if (!result) return;
@@ -457,6 +552,50 @@ export default function Playground() {
                 Decided by {approvalResolution.decidedBy}
                 {approvalResolution.note ? `: "${approvalResolution.note}"` : ""}
               </p>
+            )}
+          </div>
+        )}
+
+        {responseBlocked && (
+          <div className="border border-risk/30 bg-risk/10 rounded-lg p-4 mb-4">
+            <p className="text-risk text-sm font-medium mb-1">Response blocked — the model already ran, but the generated content was withheld</p>
+            <p className="text-ink-dim text-sm mb-2">{responseBlocked.reason}</p>
+            <p className="text-ink-faint text-xs font-mono">
+              Real cost incurred generating this response: ${responseBlocked.costUsd.toFixed(6)} — the model call already
+              happened, so this is never reported as free just because the response didn&apos;t reach you.
+            </p>
+          </div>
+        )}
+
+        {heldResponsePending && (
+          <div className="border border-warn/30 bg-warn/10 rounded-lg p-4 mb-4">
+            <p className="text-warn text-sm font-medium mb-1">Response held for review — the model already ran, but the content is withheld until a human decides</p>
+            <p className="text-ink-dim text-sm mb-2">{heldResponsePending.reason}</p>
+            <p className="text-ink-faint text-xs">
+              A reviewer can release or withhold this on the{" "}
+              <a href="/approvals" className="text-signal hover:underline">
+                Approvals
+              </a>{" "}
+              page. Releasing hands over the exact response that was already generated — nothing is re-run. This page
+              checks back automatically every few seconds.
+            </p>
+            <p className="text-ink-faint text-xs font-mono mt-2">held response id: {heldResponsePending.heldResponseId}</p>
+          </div>
+        )}
+
+        {heldResponseResolution && (
+          <div className={`border rounded-lg p-4 mb-4 ${heldResponseResolution.status === "rejected" ? "border-risk/30 bg-risk/10" : "border-safe/30 bg-safe/10"}`}>
+            <p className={`text-sm font-medium mb-1 ${heldResponseResolution.status === "rejected" ? "text-risk" : "text-safe"}`}>
+              {heldResponseResolution.status === "rejected" ? "Response permanently withheld — nothing was released" : "Response released"}
+            </p>
+            {heldResponseResolution.decidedBy && (
+              <p className="text-ink-faint text-xs mb-2">
+                Decided by {heldResponseResolution.decidedBy}
+                {heldResponseResolution.note ? `: "${heldResponseResolution.note}"` : ""}
+              </p>
+            )}
+            {heldResponseResolution.status === "released" && heldResponseResolution.responseText && (
+              <p className="text-ink-dim text-sm font-mono whitespace-pre-wrap border-t border-line pt-2 mt-2">{heldResponseResolution.responseText}</p>
             )}
           </div>
         )}

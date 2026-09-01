@@ -677,6 +677,37 @@ the API responses.
 
 4 new tests, 186 total, all passing.
 
+## A real gap found via a screenshot: the Playground never learned its own new statuses
+
+The destructive-action response gating backend (BLOCK/APPROVAL for `actionFlagCount`) was
+built, tested, and verified live — but the Playground's own status-handling code was never
+updated to recognize the two new outcomes it can now return. Every real trigger of this
+feature fell into the generic `else { setError("Unexpected response") }` branch — confirmed
+directly from a live screenshot showing exactly that.
+
+Fixed by mirroring the two existing, working patterns in this same file (`policyBlocked` and
+`approvalPending`) rather than inventing new UI conventions:
+
+- **`response_blocked`** — a new message block showing the reason and the real, non-zero cost
+  already incurred generating the withheld response.
+- **`response_held_for_review`** — same polling pattern as the existing approval flow (checks
+  back every few seconds, survives navigating to `/approvals` and back via the same
+  `sessionStorage` persistence technique used for approvals), pointed at the held-response
+  status endpoint instead. Once released, the genuine original response text is shown inline —
+  confirmed via the endpoint's own real behavior: withheld (`null`) before release, the exact
+  original text after.
+
+Verified against the real backend contract, not just the new frontend code in isolation: the
+exact scenario from the reported screenshot reproduced live, confirming the backend's
+`response_blocked` status string now has a real, matching handler — and separately, confirmed
+the full `response_held_for_review` → poll → release → real-text-revealed cycle end to end
+against the actual running server. Also verified, incidentally, that BLOCK correctly overrides
+an APPROVAL policy on the same field when both are active — real policy precedence, not just
+assumed.
+
+All 186 tests still pass (frontend-only change; the backend contract it depends on was already
+covered).
+
 ## Testing
 
 ```bash
