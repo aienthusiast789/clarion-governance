@@ -2,7 +2,7 @@ services:
   - type: web
     name: clarion-governance
     runtime: node
-    plan: free
+    plan: 0.1c-256mb
     buildCommand: npm install && npm run build
     startCommand: npm run start
     envVars:
