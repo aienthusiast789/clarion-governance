@@ -19,6 +19,6 @@ services:
 
 databases:
   - name: clarion-db
-    plan: 0.1c-256mb
+    plan: basic-256mb
     databaseName: clarion
     user: clarion
