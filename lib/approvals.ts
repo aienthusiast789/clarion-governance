@@ -25,6 +25,7 @@ function rowToApproval(row: Record<string, unknown>): ApprovalRecord {
     traceId: row.trace_id as string,
     clientId: row.client_id as string,
     agentId: row.agent_id as string,
+    requestedBy: (row.requested_by as string) ?? null,
     actionType: row.action_type as ApprovalActionType,
     originalRequest: row.original_request as Record<string, unknown>,
     policyId: (row.policy_id as string) ?? null,
@@ -46,6 +47,7 @@ export async function createApprovalRequest(params: {
   clientId: string;
   agentId: string;
   actionType: ApprovalActionType;
+  requestedBy?: string;
   originalRequest: Record<string, unknown>;
   policyId?: string;
   policyVersion?: number;
@@ -58,8 +60,8 @@ export async function createApprovalRequest(params: {
   const expiresAt = new Date(Date.now() + (params.expiresInSeconds ?? DEFAULT_EXPIRY_SECONDS) * 1000).toISOString();
 
   const result = await getPool().query(
-    `INSERT INTO approvals (approval_id, trace_id, client_id, agent_id, action_type, original_request, original_request_hash, policy_id, policy_version, reason, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+    `INSERT INTO approvals (approval_id, trace_id, client_id, agent_id, action_type, original_request, original_request_hash, policy_id, policy_version, reason, expires_at, requested_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
     [
       approvalId,
       params.traceId,
@@ -72,6 +74,7 @@ export async function createApprovalRequest(params: {
       params.policyVersion ?? null,
       params.reason,
       expiresAt,
+      params.requestedBy ?? null,
     ]
   );
   return rowToApproval(result.rows[0]);

@@ -370,3 +370,88 @@ CREATE TABLE IF NOT EXISTS held_responses (
 
 CREATE INDEX IF NOT EXISTS idx_held_responses_client_id ON held_responses(client_id);
 CREATE INDEX IF NOT EXISTS idx_held_responses_status ON held_responses(status);
+
+-- ============================================================
+-- IDENTITY: users, sessions, roles
+-- ============================================================
+-- Real user accounts replace the single shared ADMIN_KEY for anything a
+-- human does. `client_id` is the user's organization/tenant — a logged-in
+-- user only ever sees data for their own client_id, the same boundary API
+-- keys already enforce for machine callers.
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin', 'approver', 'auditor', 'viewer')),
+  client_id TEXT NOT NULL DEFAULT 'default-org',
+  active BOOLEAN NOT NULL DEFAULT true,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ,
+  last_login_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Server-side sessions: only the SHA-256 of the random session token is
+-- stored, so a database leak does not yield usable sessions, and a session
+-- can be revoked instantly (deactivate a user, change a role, log out).
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  ip TEXT,
+  user_agent TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+
+-- Who asked for an approval-gated action, when the request came from a
+-- logged-in user (NULL for machine callers using an API key). This is what
+-- makes "you cannot approve your own request" enforceable.
+ALTER TABLE approvals ADD COLUMN IF NOT EXISTS requested_by TEXT;
+
+-- ============================================================
+-- ADMIN AUDIT LOG: who changed governance itself
+-- ============================================================
+-- governance_events records what AGENTS did. This records what HUMANS did to
+-- the governance system: logins, role changes, key and policy changes,
+-- approval decisions, retention purges. Each row stores the hash of the
+-- previous row, so any edit, deletion or reordering breaks the chain and is
+-- detectable by verifyAuditChain() in lib/auditLog.ts. The trigger below
+-- makes the table append-only at the database level. Unlike
+-- governance_events, nothing is allowed to purge it.
+CREATE TABLE IF NOT EXISTS audit_log (
+  seq BIGSERIAL PRIMARY KEY,
+  id UUID NOT NULL UNIQUE,
+  ts TIMESTAMPTZ NOT NULL,
+  client_id TEXT,
+  actor_type TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  actor_role TEXT,
+  action TEXT NOT NULL,
+  target_type TEXT,
+  target_id TEXT,
+  details JSONB,
+  prev_hash TEXT NOT NULL,
+  hash TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_log_ts ON audit_log(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log(actor_id);
+
+CREATE OR REPLACE FUNCTION prevent_audit_log_mutation() RETURNS TRIGGER AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_log is append-only — % is not permitted', TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
+CREATE TRIGGER audit_log_append_only
+  BEFORE UPDATE OR DELETE ON audit_log
+  FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation();
+
+-- Same self-approval guard as approvals: who triggered the request that produced this held response.
+ALTER TABLE held_responses ADD COLUMN IF NOT EXISTS requested_by TEXT;

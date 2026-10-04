@@ -10,6 +10,7 @@ import {
   ControlStatus,
 } from "@/lib/complianceControls";
 import { Badge } from "@/components/Badge";
+import { useAdminKey } from "@/lib/useAdminKey";
 
 const FRAMEWORKS: Framework[] = ["soc2", "iso42001", "eu_ai_act", "nist_ai_rmf", "hipaa", "gdpr"];
 
@@ -30,15 +31,21 @@ export default function CompliancePage() {
   const [eventCount, setEventCount] = useState<number | null>(null);
   const [flaggedCount, setFlaggedCount] = useState<number | null>(null);
 
+  const { adminKey, adminHeaders } = useAdminKey();
+
   useEffect(() => {
-    fetch("/api/events")
-      .then((r) => r.json())
-      .then((data) => {
+    // /api/events requires the admin key. Without it the live counts stay
+    // blank (null) rather than showing a misleading 0.
+    fetch("/api/events", { headers: adminHeaders })
+      .then(async (r) => {
+        if (!r.ok) return;
+        const data = await r.json();
         setEventCount(data.stats?.totalRequests ?? 0);
         setFlaggedCount(data.stats?.flaggedCount ?? 0);
       })
       .catch(() => {});
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey]);
 
   return (
     <div className="max-w-5xl mx-auto px-6 py-10">

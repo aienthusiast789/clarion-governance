@@ -10,6 +10,7 @@ function rowToHeldResponse(row: Record<string, unknown>): HeldResponseRecord {
     traceId: row.trace_id as string,
     clientId: row.client_id as string,
     agentId: row.agent_id as string,
+    requestedBy: (row.requested_by as string) ?? null,
     originalPrompt: row.original_prompt as string,
     responseText: row.response_text as string,
     actionFlags: row.action_flags as { category: string; matchedText: string }[],
@@ -30,6 +31,7 @@ export async function createHeldResponse(params: {
   traceId: string;
   clientId: string;
   agentId: string;
+  requestedBy?: string;
   originalPrompt: string;
   responseText: string;
   actionFlags: { category: string; matchedText: string }[];
@@ -44,8 +46,8 @@ export async function createHeldResponse(params: {
   const expiresAt = new Date(Date.now() + (params.expiresInSeconds ?? DEFAULT_EXPIRY_SECONDS) * 1000).toISOString();
 
   const result = await getPool().query(
-    `INSERT INTO held_responses (id, trace_id, client_id, agent_id, original_prompt, response_text, action_flags, policy_id, policy_version, reason, cost_usd, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    `INSERT INTO held_responses (id, trace_id, client_id, agent_id, original_prompt, response_text, action_flags, policy_id, policy_version, reason, cost_usd, expires_at, requested_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
     [
       id,
       params.traceId,
@@ -59,6 +61,7 @@ export async function createHeldResponse(params: {
       params.reason,
       params.costUsd,
       expiresAt,
+      params.requestedBy ?? null,
     ]
   );
   return rowToHeldResponse(result.rows[0]);

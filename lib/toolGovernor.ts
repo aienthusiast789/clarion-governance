@@ -113,7 +113,7 @@ export async function evaluateToolCall(
    * mechanism since there's no field for an external caller to guess or
    * replay.
    */
-  options: { skipPolicyEngine?: boolean } = {}
+  options: { skipPolicyEngine?: boolean; requestedBy?: string } = {}
 ): Promise<ToolCallResult> {
   const traceId = randomUUID();
   const environment = request.environment ?? "production";
@@ -165,6 +165,7 @@ export async function evaluateToolCall(
       clientId,
       agentId: request.agentId,
       actionType: "tool_call",
+      requestedBy: options.requestedBy,
       originalRequest: request as unknown as Record<string, unknown>,
       policyId: decision.policyResult?.policyId ?? undefined,
       policyVersion: decision.policyResult?.policyVersion ?? undefined,

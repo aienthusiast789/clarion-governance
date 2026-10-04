@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getScenario, runScenario, runAllScenarios, getRunHistory } from "@/lib/simulator";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
 import { authenticate } from "@/lib/auth";
 
 /**
@@ -13,9 +13,8 @@ import { authenticate } from "@/lib/auth";
  * approvals) is touched by running a scenario.
  */
 export async function POST(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "simulator:use");
+  if (!access.ok) return access.response;
   const auth = await authenticate(req);
   const clientId = auth.ok ? auth.clientId! : "demo-client";
 
@@ -35,9 +34,8 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "simulator:use");
+  if (!access.ok) return access.response;
   const { searchParams } = new URL(req.url);
   const scenarioId = searchParams.get("scenarioId") ?? undefined;
   const history = await getRunHistory(scenarioId);

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createPolicyVersion, listAllPolicyVersions } from "@/lib/policies";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
+import { recordAudit } from "@/lib/auditLog";
 import { CreatePolicyRuleInput } from "@/lib/policies";
 
 /**
@@ -12,17 +13,16 @@ import { CreatePolicyRuleInput } from "@/lib/policies";
  * every admin-gated route in this project.
  */
 export async function GET(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "policies:read");
+  if (!access.ok) return access.response;
   const policies = await listAllPolicyVersions();
   return NextResponse.json({ policies });
 }
 
 export async function POST(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "policies:write");
+  if (!access.ok) return access.response;
+  const actor = access.actor;
   const body = await req.json();
   if (!body.policyId || !body.name || !Array.isArray(body.rules)) {
     return NextResponse.json({ error: "policyId, name, and rules[] are required" }, { status: 400 });
@@ -42,8 +42,21 @@ export async function POST(req: NextRequest) {
     scope: body.scope,
     priority: body.priority,
     defaultDeny: body.defaultDeny,
-    createdBy: body.createdBy,
+    // Authorship comes from the session, never from the request body, so a
+    // policy can't be attributed to someone who didn't write it. The legacy
+    // admin key has no identity, so it may still name an author.
+    createdBy: actor.type === "user" ? actor.label : body.createdBy ?? actor.label,
     rules: body.rules,
+  });
+  await recordAudit({
+    clientId: actor.clientId,
+    actorType: actor.type,
+    actorId: actor.label,
+    actorRole: actor.role,
+    action: "policy.create_version",
+    targetType: "policy",
+    targetId: String(body.policyId),
+    details: { name: body.name, ruleCount: body.rules.length, scope: body.scope ?? "global" },
   });
   return NextResponse.json(result);
 }

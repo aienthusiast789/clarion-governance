@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGovernanceEvents } from "@/lib/governanceEvents";
 import { getTraceTimeline, searchGovernanceEvents, eventsToCsv, GovernanceEventFilters } from "@/lib/traceExplorer";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
 import { authenticate } from "@/lib/auth";
 
 /**
@@ -22,7 +22,7 @@ export async function GET(req: NextRequest) {
   const traceId = searchParams.get("traceId");
 
   if (traceId) {
-    const isAuthorized = isAdminAuthorized(req);
+    const isAuthorized = (await authorize(req, "governance:read_raw")).ok;
     if (!isAuthorized) {
       // Not a hard 401 here — an unauthenticated/non-admin viewer still
       // gets the timeline, just redacted, rather than being locked out

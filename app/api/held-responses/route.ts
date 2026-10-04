@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listPendingHeldResponses } from "@/lib/heldResponses";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
 
 export async function GET(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-  const heldResponses = await listPendingHeldResponses();
+  const access = await authorize(req, "approvals:read");
+  if (!access.ok) return access.response;
+  const heldResponses = await listPendingHeldResponses(access.actor.clientId ?? undefined);
   return NextResponse.json({ heldResponses });
 }

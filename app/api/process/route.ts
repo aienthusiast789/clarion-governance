@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
   // approval record that must already be status='approved' AND whose
   // stored request hash matches this exact body — not derivable by
   // anything an external caller could construct on their own.
-  let auth: { ok: boolean; clientId?: string; error?: string };
+  let auth: { ok: boolean; clientId?: string; error?: string; userLabel?: string };
   let resumedApproval: Awaited<ReturnType<typeof getApproval>> = null;
   if (body.approvedApprovalId) {
     resumedApproval = await getApproval(body.approvedApprovalId);
@@ -237,6 +237,7 @@ export async function POST(req: NextRequest) {
         clientId: auth.clientId!,
         agentId,
         actionType: "model_call",
+        requestedBy: auth.userLabel,
         originalRequest: body as unknown as Record<string, unknown>,
         policyId: policyResult.policyId ?? undefined,
         policyVersion: policyResult.policyVersion ?? undefined,
@@ -411,6 +412,7 @@ export async function POST(req: NextRequest) {
         traceId,
         clientId: auth.clientId!,
         agentId,
+        requestedBy: auth.userLabel,
         originalPrompt: body.prompt,
         responseText: event.response,
         actionFlags: event.actionFlags,

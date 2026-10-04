@@ -19,7 +19,7 @@ beforeEach(async () => {
   // and RESTART IDENTITY / CASCADE keeps things clean between tests without
   // needing to re-run schema.sql each time.
   await getPool().query(
-    "TRUNCATE events, api_keys, blocked_spawns, clarity_blocks, agents, governance_events, policies, policy_rules, tools, approvals, attack_scenarios, attack_scenario_runs, held_responses RESTART IDENTITY CASCADE"
+    "TRUNCATE users, sessions, audit_log, events, api_keys, blocked_spawns, clarity_blocks, agents, governance_events, policies, policy_rules, tools, approvals, attack_scenarios, attack_scenario_runs, held_responses RESTART IDENTITY CASCADE"
   );
 });
 

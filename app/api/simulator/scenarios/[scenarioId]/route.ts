@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { deleteScenario } from "@/lib/simulator";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
 
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ scenarioId: string }> }) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "simulator:use");
+  if (!access.ok) return access.response;
   const { scenarioId } = await params;
   const deleted = await deleteScenario(scenarioId);
   if (!deleted) {
