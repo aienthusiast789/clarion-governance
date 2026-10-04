@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dryRunPolicyEngine } from "@/lib/policyEngine";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
 import { GovernanceAction, AgentEnvironment } from "@/lib/types";
 
 /**
@@ -11,9 +11,8 @@ import { GovernanceAction, AgentEnvironment } from "@/lib/types";
  * decide before it's live and actually gating real traffic.
  */
 export async function POST(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "policies:read");
+  if (!access.ok) return access.response;
   const body = await req.json();
   if (!body.agentId) {
     return NextResponse.json({ error: "agentId is required" }, { status: 400 });

@@ -1,11 +1,16 @@
 "use client";
 
+import { useAuth } from "@/components/AuthProvider";
+
 interface AdminKeyInputProps {
   adminKey: string;
   setAdminKey: (value: string) => void;
 }
 
 export function AdminKeyInput({ adminKey, setAdminKey }: AdminKeyInputProps) {
+  const { user } = useAuth();
+  // A signed-in user is identified by their session; the shared key is only the legacy fallback.
+  if (user) return null;
   return (
     <div className="flex items-center gap-2 mb-6">
       <label className="text-xs font-mono text-ink-faint uppercase tracking-wide">Admin key</label>

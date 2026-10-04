@@ -3,14 +3,22 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@/components/AuthProvider";
 
-const DIRECT_ITEMS = [
-  { href: "/playground", label: "Live console" },
-  { href: "/dashboard", label: "Command center" },
-  { href: "/governance", label: "Governance" },
-  { href: "/approvals", label: "Approvals" },
-  { href: "/policies", label: "Policies" },
-  { href: "/compliance", label: "Compliance" },
+interface NavItem {
+  href: string;
+  label: string;
+  /** Permission needed to see this link. Omitted = always shown. */
+  permission?: string;
+}
+
+const DIRECT_ITEMS: NavItem[] = [
+  { href: "/playground", label: "Live console", permission: "console:use" },
+  { href: "/dashboard", label: "Command center", permission: "dashboard:view" },
+  { href: "/governance", label: "Governance", permission: "governance:read_raw" },
+  { href: "/approvals", label: "Approvals", permission: "approvals:read" },
+  { href: "/policies", label: "Policies", permission: "policies:read" },
+  { href: "/compliance", label: "Compliance", permission: "audit:read" },
 ];
 
 // Grouped separately from the direct items above — these are all
@@ -32,10 +40,12 @@ const REFERENCE_ITEMS = [
 // menu was considered, but that would mean relocating something already
 // working, which is exactly the kind of change worth a separate,
 // deliberate decision rather than bundling it into this lower-risk pass.
-const ADMIN_ITEMS = [
-  { href: "/tools", label: "Tools" },
-  { href: "/simulator", label: "Simulator" },
-  { href: "/settings/keys", label: "API Keys" },
+const ADMIN_ITEMS: NavItem[] = [
+  { href: "/tools", label: "Tools", permission: "tools:read" },
+  { href: "/simulator", label: "Simulator", permission: "simulator:use" },
+  { href: "/audit", label: "Audit log", permission: "audit:read" },
+  { href: "/settings/users", label: "Users", permission: "users:manage" },
+  { href: "/settings/keys", label: "API Keys", permission: "keys:manage" },
 ];
 
 /** Polled periodically rather than pushed — Clarion has no real-time/websocket layer, and adding one just for this would be disproportionate new infrastructure. This is a deliberately lightweight stand-in for real notifications, not a claim to be one. */
@@ -114,9 +124,14 @@ function NavDropdown({ label, items, pathname }: { label: string; items: { href:
 
 export function NavLinks() {
   const pathname = usePathname();
+  const { allows, user, demoMode } = useAuth();
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  const canSeeApprovals = allows("approvals:read");
+  const visible = (items: NavItem[]) => items.filter((i) => !i.permission || allows(i.permission));
+  const adminItems = visible(ADMIN_ITEMS);
 
   useEffect(() => {
+    if (!canSeeApprovals) return;
     let cancelled = false;
     async function poll() {
       try {
@@ -133,11 +148,11 @@ export function NavLinks() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, []);
+  }, [canSeeApprovals, user?.id]);
 
   return (
     <nav className="flex items-center gap-6 text-sm">
-      {DIRECT_ITEMS.map((item) => {
+      {visible(DIRECT_ITEMS).map((item) => {
         const isActive = isItemActive(pathname, item.href);
         return (
           <Link
@@ -160,14 +175,13 @@ export function NavLinks() {
           </Link>
         );
       })}
+      {demoMode && (
+        <Link href="/demo" className={`transition-colors ${isItemActive(pathname, "/demo") ? "text-signal-bright font-medium" : "text-signal hover:text-signal-bright"}`}>
+          Demo guide
+        </Link>
+      )}
       <NavDropdown label="Reference" items={REFERENCE_ITEMS} pathname={pathname} />
-      <NavDropdown label="Admin" items={ADMIN_ITEMS} pathname={pathname} />
-      <a
-        href="https://github.com"
-        className="text-ink-dim hover:text-ink transition-colors font-mono text-xs border border-line-strong rounded px-2 py-1"
-      >
-        README
-      </a>
+      {adminItems.length > 0 && <NavDropdown label="Admin" items={adminItems} pathname={pathname} />}
     </nav>
   );
 }

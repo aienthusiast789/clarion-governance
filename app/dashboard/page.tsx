@@ -16,6 +16,8 @@ import { StatCard } from "@/components/StatCard";
 import { Badge, tierTone } from "@/components/Badge";
 import { MODEL_CONFIG, calculateCostWithCache } from "@/lib/pricing";
 import { FLAG_LABELS } from "@/lib/dlp";
+import { useAdminKey } from "@/lib/useAdminKey";
+import { AdminKeyInput } from "@/components/AdminKeyInput";
 
 interface Stats {
   totalRequests: number;
@@ -37,21 +39,32 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  const [authRequired, setAuthRequired] = useState(false);
+  const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
 
   useEffect(() => {
-    fetch("/api/events")
-      .then((r) => r.json())
-      .then((data) => {
+    // Events contain prompts and responses, so /api/events requires the
+    // admin key. Re-runs when the key is entered or changed.
+    fetch("/api/events", { headers: adminHeaders })
+      .then(async (r) => {
+        if (r.status === 401) {
+          setAuthRequired(true);
+          return;
+        }
+        const data = await r.json();
+        setAuthRequired(false);
         setEvents(data.events);
         setStats(data.stats);
       })
+      .catch(() => {})
       .finally(() => setLoading(false));
     // Separate, non-admin-gated endpoint — see app/api/approvals/count/route.ts for why this one deliberately isn't behind the same admin gate as the full approval list.
     fetch("/api/approvals/count")
       .then((r) => r.json())
       .then((data) => setPendingApprovals(data.count ?? 0))
       .catch(() => {});
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminKey]);
 
   const tierData = stats
     ? Object.entries(stats.byTier).map(([tier, v]) => ({
@@ -64,6 +77,18 @@ export default function Dashboard() {
 
   if (loading) {
     return <div className="max-w-6xl mx-auto px-6 py-10 text-ink-dim text-sm">Loading…</div>;
+  }
+
+  if (authRequired) {
+    return (
+      <div className="max-w-6xl mx-auto px-6 py-10">
+        <h1 className="text-ink text-lg font-medium mb-1">Dashboard</h1>
+        <p className="text-ink-dim text-sm mb-6">
+          This view shows prompts and responses across all clients, so it requires the admin key.
+        </p>
+        <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
+      </div>
+    );
   }
 
   if (!stats || stats.totalRequests === 0) {

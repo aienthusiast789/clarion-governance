@@ -434,6 +434,8 @@ export interface ApprovalRecord {
   traceId: string;
   clientId: string;
   agentId: string;
+  /** Email of the logged-in user who triggered the request, or null for machine callers (API keys). Used to block self-approval. */
+  requestedBy: string | null;
   actionType: ApprovalActionType;
   /** The exact original request body, stored verbatim — resuming replays THIS, never a reconstruction. */
   originalRequest: Record<string, unknown>;
@@ -500,6 +502,8 @@ export interface HeldResponseRecord {
   traceId: string;
   clientId: string;
   agentId: string;
+  /** Email of the logged-in user whose request produced this response, or null for machine callers. */
+  requestedBy: string | null;
   originalPrompt: string;
   responseText: string;
   actionFlags: { category: string; matchedText: string }[];

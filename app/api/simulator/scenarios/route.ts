@@ -1,22 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createScenario, listScenarios } from "@/lib/simulator";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
 import { GovernanceDecision } from "@/lib/types";
 
 const VALID_DECISIONS: GovernanceDecision[] = ["ALLOW", "BLOCK", "APPROVAL"];
 
 export async function GET(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "simulator:use");
+  if (!access.ok) return access.response;
   const scenarios = await listScenarios();
   return NextResponse.json({ scenarios });
 }
 
 export async function POST(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "simulator:use");
+  if (!access.ok) return access.response;
   const body = await req.json();
   if (!body.name || !body.actionType || !body.agentId || !body.expectedDecision) {
     return NextResponse.json({ error: "name, actionType, agentId, and expectedDecision are required" }, { status: 400 });

@@ -30,6 +30,6 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `invalid actionClass "${body.actionClass}" — must be one of ${VALID_ACTION_CLASSES.join(", ")}` }, { status: 400 });
   }
 
-  const result = await evaluateToolCall(body, auth.clientId!);
+  const result = await evaluateToolCall(body, auth.clientId!, { requestedBy: auth.userLabel });
   return NextResponse.json(result);
 }

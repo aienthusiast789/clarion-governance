@@ -1,14 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { registerTool, listTools } from "@/lib/tools";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
+import { recordAudit } from "@/lib/auditLog";
 import { ToolActionClass } from "@/lib/types";
 
 const VALID_ACTION_CLASSES: ToolActionClass[] = ["READ", "WRITE", "DELETE", "SEND_EXTERNAL", "CREATE_AGENT"];
 
 export async function GET(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "tools:read");
+  if (!access.ok) return access.response;
   const tools = await listTools();
   return NextResponse.json({ tools });
 }
@@ -21,9 +21,9 @@ export async function GET(req: NextRequest) {
  * why that's the safe default.
  */
 export async function POST(req: NextRequest) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "tools:write");
+  if (!access.ok) return access.response;
+  const actor = access.actor;
   const body = await req.json();
   if (!body.toolId || !body.name) {
     return NextResponse.json({ error: "toolId and name are required" }, { status: 400 });
@@ -43,6 +43,16 @@ export async function POST(req: NextRequest) {
     riskClass: body.riskClass,
     allowedActions: body.allowedActions,
     environment: body.environment,
+  });
+  await recordAudit({
+    clientId: actor.clientId,
+    actorType: actor.type,
+    actorId: actor.label,
+    actorRole: actor.role,
+    action: "tool.register",
+    targetType: "tool",
+    targetId: String(body.toolId),
+    details: { name: body.name, allowedActions: body.allowedActions ?? ["READ"] },
   });
   return NextResponse.json({ tool });
 }

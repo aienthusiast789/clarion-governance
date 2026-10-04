@@ -5,6 +5,7 @@ import { Badge } from "@/components/Badge";
 import { ApprovalRecord, HeldResponseRecord } from "@/lib/types";
 import { useAdminKey } from "@/lib/useAdminKey";
 import { AdminKeyInput } from "@/components/AdminKeyInput";
+import { useAuth } from "@/components/AuthProvider";
 
 export default function ApprovalsPage() {
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
@@ -15,12 +16,17 @@ export default function ApprovalsPage() {
   const [lastResult, setLastResult] = useState<{ approvalId: string; text: string } | null>(null);
   const [needsAdmin, setNeedsAdmin] = useState(false);
   const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
+  const { user, allows } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const canDecide = allows("approvals:decide");
+  // Signed-in users are identified by their session; the free-text name is only for the legacy admin-key mode.
+  const identified = Boolean(user);
 
   async function load() {
     setLoading(true);
     try {
       const res = await fetch("/api/approvals", { headers: adminHeaders });
-      if (res.status === 401) {
+      if (res.status === 401 || res.status === 403) {
         setNeedsAdmin(true);
         return;
       }
@@ -48,18 +54,24 @@ export default function ApprovalsPage() {
   }, [adminKey]);
 
   async function decide(approvalId: string, decision: "approved" | "rejected") {
-    if (!decidedBy.trim()) {
-      alert("Enter your name/identity first — approvals must be traceable to a specific human.");
+    if (!identified && !decidedBy.trim()) {
+      setError("Enter your name/identity first — approvals must be traceable to a specific human.");
       return;
     }
     setBusyId(approvalId);
+    setError(null);
     try {
       const res = await fetch(`/api/approvals/${approvalId}/decide`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...adminHeaders },
         body: JSON.stringify({ decision, decidedBy }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error ?? `Request failed (${res.status})`);
+        await load();
+        return;
+      }
       if (decision === "approved") {
         const summary = data.executionResult?.event
           ? `Executed — cost $${data.executionResult.event.costUsd?.toFixed(6)}`
@@ -77,17 +89,24 @@ export default function ApprovalsPage() {
   }
 
   async function decideHeldResponse(id: string, decision: "released" | "rejected") {
-    if (!decidedBy.trim()) {
-      alert("Enter your name/identity first — this decision must be traceable to a specific human.");
+    if (!identified && !decidedBy.trim()) {
+      setError("Enter your name/identity first — this decision must be traceable to a specific human.");
       return;
     }
     setBusyId(id);
+    setError(null);
     try {
-      await fetch(`/api/held-responses/${id}/decide`, {
+      const res = await fetch(`/api/held-responses/${id}/decide`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...adminHeaders },
         body: JSON.stringify({ decision, decidedBy }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error ?? `Request failed (${res.status})`);
+        await load();
+        return;
+      }
       setLastResult({ approvalId: id, text: decision === "released" ? "Response released to the original caller" : "Response permanently withheld" });
       await load();
     } finally {
@@ -113,32 +132,58 @@ export default function ApprovalsPage() {
         specific human. Source: <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">lib/approvals.ts</code>.
       </p>
 
-      <div className="border border-warn/30 bg-warn/10 rounded-lg p-4 mb-6">
-        <p className="text-warn text-sm font-medium mb-1">This page has no access control by default</p>
-        <p className="text-ink-dim text-sm">Same as /policies and /tools — set ADMIN_KEY before deploying anywhere real.</p>
-      </div>
+      {!identified && (
+        <div className="border border-warn/30 bg-warn/10 rounded-lg p-4 mb-6">
+          <p className="text-warn text-sm font-medium mb-1">Not signed in</p>
+          <p className="text-ink-dim text-sm">Sign in to decide as a named person. Without a login this page falls back to the shared admin key.</p>
+        </div>
+      )}
+      {identified && !canDecide && (
+        <div className="border border-info/30 bg-info/10 rounded-lg p-4 mb-6">
+          <p className="text-info text-sm font-medium mb-1">Read-only for your role</p>
+          <p className="text-ink-dim text-sm">
+            Only the Approver role can approve or reject. This is deliberate separation of duties: the people who
+            configure policies can&apos;t also sign off on what those policies flag.
+          </p>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="border border-risk/30 bg-risk/10 rounded-lg p-4 mb-6">
+          <p className="text-risk text-sm">{error}</p>
+        </div>
+      )}
 
       <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
 
       {needsAdmin ? (
         <div className="border border-line rounded-lg bg-surface p-6 text-center">
-          <p className="text-ink text-sm font-medium mb-1">Admin access required</p>
+          <p className="text-ink text-sm font-medium mb-1">
+            {identified ? "Your role can't view approvals" : "Access required"}
+          </p>
           <p className="text-ink-dim text-sm">
-            Deciding on approvals requires the admin key configured for this deployment — enter it above to
-            continue, or ask whoever manages this Clarion instance for access.
+            {identified
+              ? "Ask an administrator if you need access to the approval queue."
+              : "Sign in, or enter the admin key configured for this deployment above."}
           </p>
         </div>
       ) : (
         <>
-          <div className="mb-6">
-        <label className="block text-xs font-mono text-ink-faint uppercase tracking-wide mb-1">Deciding as</label>
-        <input
-          value={decidedBy}
-          onChange={(e) => setDecidedBy(e.target.value)}
-          placeholder="Your name or identity"
-          className="w-72 bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink"
-        />
-      </div>
+          {identified ? (
+            <p className="text-ink-dim text-sm mb-6">
+              Deciding as <span className="text-ink font-medium">{user!.name}</span>{" "}
+              <span className="text-ink-faint font-mono text-xs">({user!.email})</span> — recorded in the audit log.
+            </p>
+          ) : (
+            <div className="mb-6">
+              <label className="block text-xs font-mono text-ink-faint uppercase tracking-wide mb-1">Deciding as</label>
+              <input
+                value={decidedBy}
+                onChange={(e) => setDecidedBy(e.target.value)}
+                placeholder="Your name or identity"
+                className="w-72 bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink"
+              />
+            </div>
+          )}
 
       {lastResult && (
         <div className="border border-safe/30 bg-safe/10 rounded-lg p-4 mb-6">
@@ -162,20 +207,23 @@ export default function ApprovalsPage() {
                     <span className="text-ink-faint text-xs font-mono">{a.actionType}</span>
                   </div>
                   <p className="text-ink-dim text-sm">{a.reason}</p>
+                  {a.requestedBy && (
+                    <p className="text-ink-faint text-xs font-mono mt-1">requested by: {a.requestedBy}</p>
+                  )}
                 </div>
                 <span className="text-ink-faint text-xs font-mono whitespace-nowrap">{timeRemaining(a.expiresAt)}</span>
               </div>
               <div className="flex gap-2">
                 <button
                   onClick={() => decide(a.approvalId, "approved")}
-                  disabled={busyId === a.approvalId}
+                  disabled={busyId === a.approvalId || (identified && !canDecide)}
                   className="bg-safe/20 hover:bg-safe/30 disabled:opacity-40 text-safe text-sm font-medium rounded px-4 py-1.5 transition-colors"
                 >
                   {busyId === a.approvalId ? "Working…" : "Approve & run"}
                 </button>
                 <button
                   onClick={() => decide(a.approvalId, "rejected")}
-                  disabled={busyId === a.approvalId}
+                  disabled={busyId === a.approvalId || (identified && !canDecide)}
                   className="bg-risk/20 hover:bg-risk/30 disabled:opacity-40 text-risk text-sm font-medium rounded px-4 py-1.5 transition-colors"
                 >
                   Reject
@@ -210,6 +258,9 @@ export default function ApprovalsPage() {
                     <span className="text-ink-faint text-xs font-mono">cost already spent: ${h.costUsd.toFixed(6)}</span>
                   </div>
                   <p className="text-ink-dim text-sm mb-1">{h.reason}</p>
+                  {h.requestedBy && (
+                    <p className="text-ink-faint text-xs font-mono mb-1">requested by: {h.requestedBy}</p>
+                  )}
                   <p className="text-ink-faint text-xs font-mono">
                     flagged: {h.actionFlags.map((f) => f.category).join(", ")}
                   </p>
@@ -219,14 +270,14 @@ export default function ApprovalsPage() {
               <div className="flex gap-2">
                 <button
                   onClick={() => decideHeldResponse(h.id, "released")}
-                  disabled={busyId === h.id}
+                  disabled={busyId === h.id || (identified && !canDecide)}
                   className="bg-safe/20 hover:bg-safe/30 disabled:opacity-40 text-safe text-sm font-medium rounded px-4 py-1.5 transition-colors"
                 >
                   {busyId === h.id ? "Working…" : "Release to caller"}
                 </button>
                 <button
                   onClick={() => decideHeldResponse(h.id, "rejected")}
-                  disabled={busyId === h.id}
+                  disabled={busyId === h.id || (identified && !canDecide)}
                   className="bg-risk/20 hover:bg-risk/30 disabled:opacity-40 text-risk text-sm font-medium rounded px-4 py-1.5 transition-colors"
                 >
                   Withhold permanently

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getApproval, approveAndConsume, rejectApproval, storeExecutionResult } from "@/lib/approvals";
-import { isAdminAuthorized } from "@/lib/adminAuth";
+import { authorize } from "@/lib/access";
+import { recordAudit } from "@/lib/auditLog";
 import { POST as processPOST } from "@/app/api/process/route";
 import { evaluateToolCall } from "@/lib/toolGovernor";
 import { PipelineRequest, ToolCallRequest } from "@/lib/types";
@@ -25,23 +26,41 @@ import { PipelineRequest, ToolCallRequest } from "@/lib/types";
  * fixed signature the way the Gateway is.
  */
 export async function POST(req: NextRequest, { params }: { params: Promise<{ approvalId: string }> }) {
-  if (!isAdminAuthorized(req)) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const access = await authorize(req, "approvals:decide");
+  if (!access.ok) return access.response;
+  const actor = access.actor;
 
   const { approvalId } = await params;
   const body = await req.json();
   if (!body.decision || !["approved", "rejected"].includes(body.decision)) {
     return NextResponse.json({ error: 'decision must be "approved" or "rejected"' }, { status: 400 });
   }
-  if (!body.decidedBy || typeof body.decidedBy !== "string") {
-    // Spec rule: "approvals must be traceable to a specific human identity" — not optional.
+
+  // Spec rule: "approvals must be traceable to a specific human identity".
+  // For a logged-in user the identity comes from the session and anything
+  // sent in the request body is ignored — a client can never claim to be
+  // someone else. Only the legacy shared admin key (which has no identity of
+  // its own) still has to name the approver in the body.
+  let decidedBy: string;
+  if (actor.type === "user") {
+    decidedBy = actor.label;
+  } else if (typeof body.decidedBy === "string" && body.decidedBy.trim()) {
+    decidedBy = body.decidedBy.trim();
+  } else {
     return NextResponse.json({ error: "decidedBy (the approver's identity) is required" }, { status: 400 });
   }
 
   const existing = await getApproval(approvalId);
-  if (!existing) {
+  // Another organization's approval looks the same as one that doesn't exist.
+  if (!existing || (actor.clientId && existing.clientId !== actor.clientId)) {
     return NextResponse.json({ error: "Approval not found" }, { status: 404 });
+  }
+  // Separation of duties: nobody approves or rejects an action they triggered.
+  if (actor.type === "user" && existing.requestedBy && existing.requestedBy === actor.label) {
+    return NextResponse.json(
+      { error: "You cannot decide an approval for a request you made yourself — ask another approver" },
+      { status: 403 }
+    );
   }
   if (existing.status !== "pending") {
     // Fails safe, per spec: an expired or already-decided request never silently proceeds.
@@ -49,15 +68,35 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ app
   }
 
   if (body.decision === "rejected") {
-    const rejected = await rejectApproval(approvalId, body.decidedBy, body.note);
+    const rejected = await rejectApproval(approvalId, decidedBy, body.note);
+    await recordAudit({
+      clientId: existing.clientId,
+      actorType: actor.type,
+      actorId: actor.label,
+      actorRole: actor.role,
+      action: "approval.reject",
+      targetType: "approval",
+      targetId: approvalId,
+      details: { actionType: existing.actionType, agentId: existing.agentId, policyId: existing.policyId, requestedBy: existing.requestedBy },
+    });
     return NextResponse.json({ approval: rejected });
   }
 
   // --- Approve, then actually resume execution ---
-  const approved = await approveAndConsume(approvalId, body.decidedBy, body.note);
+  const approved = await approveAndConsume(approvalId, decidedBy, body.note);
   if (!approved) {
     return NextResponse.json({ error: "Approval could not be granted — it may have just expired" }, { status: 409 });
   }
+  await recordAudit({
+    clientId: approved.clientId,
+    actorType: actor.type,
+    actorId: actor.label,
+    actorRole: actor.role,
+    action: "approval.approve",
+    targetType: "approval",
+    targetId: approvalId,
+    details: { actionType: approved.actionType, agentId: approved.agentId, policyId: approved.policyId, requestedBy: approved.requestedBy },
+  });
 
   let executionResult: Record<string, unknown>;
 

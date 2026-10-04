@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { NavLinks } from "@/components/NavLinks";
+import { AuthProvider } from "@/components/AuthProvider";
+import { UserMenu } from "@/components/UserMenu";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -12,6 +14,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body>
+        <AuthProvider>
         <div className="min-h-screen flex flex-col">
           <header className="border-b border-line bg-surface sticky top-0 z-10">
             <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
@@ -25,11 +28,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                   Clarion
                 </span>
               </Link>
-              <NavLinks />
+              <div className="flex items-center gap-5">
+                <NavLinks />
+                <UserMenu />
+              </div>
             </div>
           </header>
           <main className="flex-1">{children}</main>
         </div>
+        </AuthProvider>
       </body>
     </html>
   );
