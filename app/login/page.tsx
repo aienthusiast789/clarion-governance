@@ -22,7 +22,7 @@ const ROLE_TONE: Record<string, "warn" | "safe" | "info" | "neutral"> = {
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const { user, refresh, demoMode, loading } = useAuth();
+  const { user, refresh, demoMode, sso, loading } = useAuth();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -30,6 +30,15 @@ function LoginForm() {
   const [demoAccounts, setDemoAccounts] = useState<DemoAccount[]>([]);
 
   const next = params.get("next");
+  const urlError = params.get("error");
+  const urlErrorText =
+    urlError === "sso_denied"
+      ? "Sign-in was cancelled at your identity provider."
+      : urlError === "sso_unavailable"
+      ? "Single sign-on is temporarily unavailable. Please try again."
+      : urlError
+      ? "We couldn't sign you in with single sign-on. If you should have access, ask an administrator."
+      : null;
   const destination = next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
 
   useEffect(() => {
@@ -72,6 +81,24 @@ function LoginForm() {
         Every action in Clarion is tied to a named person and a role, and recorded in an audit log that can&apos;t be
         quietly edited.
       </p>
+
+      {urlErrorText && (
+        <p role="alert" className="text-risk text-sm mb-4">
+          {urlErrorText}
+        </p>
+      )}
+
+      {sso.enabled && (
+        <div className="mb-4">
+          <a
+            href={`/api/auth/sso/start?next=${encodeURIComponent(destination)}`}
+            className="block w-full text-center bg-elevated hover:bg-surface border border-line-strong text-ink font-medium rounded px-4 py-2 text-sm transition-colors"
+          >
+            {sso.label ?? "Sign in with SSO"}
+          </a>
+          <p className="text-ink-faint text-xs text-center my-3">or use email and password</p>
+        </div>
+      )}
 
       <form
         onSubmit={(e) => {

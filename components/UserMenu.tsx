@@ -47,7 +47,7 @@ export function UserMenu() {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex items-center gap-2 rounded-full border border-line-strong pl-1 pr-3 py-1 hover:border-signal-dim transition-colors"
+        className="flex items-center gap-2 whitespace-nowrap rounded-full border border-line-strong pl-1 pr-3 py-1 hover:border-signal-dim transition-colors"
       >
         <span className="w-6 h-6 rounded-full bg-signal-dim text-signal-bright text-[11px] font-bold flex items-center justify-center">
           {initials || "?"}

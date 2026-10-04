@@ -13,6 +13,7 @@ delete process.env.API_KEYS;
 delete process.env.ADMIN_KEY;
 
 beforeEach(async () => {
+  (await import("@/lib/rateLimit")).resetRateLimits();
   const { getPool, ensureSchema } = await import("@/lib/pgClient");
   await ensureSchema();
   // TRUNCATE instead of re-creating tables — much faster across ~70 tests,
