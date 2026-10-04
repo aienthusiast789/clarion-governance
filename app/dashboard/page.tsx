@@ -18,6 +18,7 @@ import { MODEL_CONFIG, calculateCostWithCache } from "@/lib/pricing";
 import { FLAG_LABELS } from "@/lib/dlp";
 import { useAdminKey } from "@/lib/useAdminKey";
 import { AdminKeyInput } from "@/components/AdminKeyInput";
+import { HeadlineSummary } from "@/components/HeadlineSummary";
 
 interface Stats {
   totalRequests: number;
@@ -111,7 +112,16 @@ export default function Dashboard() {
   return (
     <div className="max-w-6xl mx-auto px-6 py-10">
       <h1 className="text-ink text-lg font-medium mb-1">Dashboard</h1>
-      <p className="text-ink-dim text-sm mb-8">Aggregate usage, cost, and risk across all logged requests.</p>
+      <p className="text-ink-dim text-sm mb-6">Aggregate usage, cost, and risk across all logged requests.</p>
+
+      <HeadlineSummary
+        totalRequests={stats.totalRequests}
+        totalCost={stats.totalCost}
+        sensitiveFlagged={stats.flaggedCount}
+        riskyActions={stats.actionFlaggedCount}
+        spawnsBlocked={stats.blockedSpawnCount}
+        pendingApprovals={pendingApprovals}
+      />
 
       <div className="grid grid-cols-4 gap-4 mb-4">
         <StatCard label="Requests" value={stats.totalRequests.toString()} />
@@ -124,7 +134,7 @@ export default function Dashboard() {
           accent="warn"
         />
       </div>
-      <div className="grid grid-cols-3 gap-4 mb-8">
+      <div className="grid grid-cols-4 gap-4 mb-8">
         <StatCard
           label="DLP flagged"
           value={stats.flaggedCount.toString()}

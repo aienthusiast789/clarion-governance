@@ -452,3 +452,31 @@ describe("admin audit log", () => {
     expect(await csv.text()).toMatch(/^seq,timestamp,actor,role,action/);
   });
 });
+
+describe("login rate limiting", () => {
+  it("returns 429 with Retry-After after too many attempts from one address", async () => {
+    const { POST } = await import("@/app/api/auth/login/route");
+    const attempt = () =>
+      POST(
+        new NextRequest("http://localhost/api/auth/login", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.9" },
+          body: JSON.stringify({ email: "nobody@example.com", password: "wrong-password-123" }),
+        })
+      );
+    let last: Response | undefined;
+    for (let i = 0; i < 21; i++) last = await attempt();
+    expect(last!.status).toBe(429);
+    expect(Number(last!.headers.get("retry-after"))).toBeGreaterThan(0);
+
+    // A different address is unaffected.
+    const other = await POST(
+      new NextRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": "198.51.100.4" },
+        body: JSON.stringify({ email: "nobody@example.com", password: "wrong-password-123" }),
+      })
+    );
+    expect(other.status).toBe(401);
+  });
+});

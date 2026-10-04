@@ -6,6 +6,7 @@ import { ApprovalRecord, HeldResponseRecord } from "@/lib/types";
 import { useAdminKey } from "@/lib/useAdminKey";
 import { AdminKeyInput } from "@/components/AdminKeyInput";
 import { useAuth } from "@/components/AuthProvider";
+import { ApprovalDetail } from "@/components/ApprovalDetail";
 
 export default function ApprovalsPage() {
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
@@ -168,7 +169,7 @@ export default function ApprovalsPage() {
         </div>
       ) : (
         <>
-          {identified ? (
+          {identified && !canDecide ? null : identified ? (
             <p className="text-ink-dim text-sm mb-6">
               Deciding as <span className="text-ink font-medium">{user!.name}</span>{" "}
               <span className="text-ink-faint font-mono text-xs">({user!.email})</span> — recorded in the audit log.
@@ -213,6 +214,7 @@ export default function ApprovalsPage() {
                 </div>
                 <span className="text-ink-faint text-xs font-mono whitespace-nowrap">{timeRemaining(a.expiresAt)}</span>
               </div>
+              <ApprovalDetail approval={a} />
               <div className="flex gap-2">
                 <button
                   onClick={() => decide(a.approvalId, "approved")}

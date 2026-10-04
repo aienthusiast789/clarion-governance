@@ -145,6 +145,8 @@ function buildEvents(): PipelineEvent[] {
     // Spread over the last 7 days, denser toward the present.
     const ageHours = Math.pow(rand(), 1.6) * 24 * 7;
     const flagged = rand() < 0.1;
+    // A few responses described a destructive action, so the "risky actions" tile has something real to show.
+    const risky = rand() < 0.05;
     events.push({
       id: randomUUID(),
       timestamp: new Date(now - ageHours * 3_600_000).toISOString(),
@@ -172,7 +174,9 @@ function buildEvents(): PipelineEvent[] {
             { category: "phone", count: 1, location: "prompt" },
           ]
         : [],
-      actionFlags: [],
+      actionFlags: risky
+        ? [{ category: "force_push" as const, matchedText: "git push --force origin main", location: "response" as const }]
+        : [],
       mocked: true,
       latencyMs: Math.round(600 + rand() * 2600),
     });

@@ -5,13 +5,79 @@ import { Badge } from "@/components/Badge";
 import { PolicyRecord, ConditionOperator, GovernanceDecision } from "@/lib/types";
 import { useAdminKey } from "@/lib/useAdminKey";
 import { AdminKeyInput } from "@/components/AdminKeyInput";
+import { useAuth } from "@/components/AuthProvider";
 
 const OPERATORS: ConditionOperator[] = ["eq", "neq", "gt", "gte", "lt", "lte"];
 const DECISIONS: GovernanceDecision[] = ["ALLOW", "BLOCK", "APPROVAL"];
 
+interface PolicyTemplate {
+  title: string;
+  plain: string;
+  policyId: string;
+  name: string;
+  decision: GovernanceDecision;
+  reason: string;
+  conditions: { field: string; op: ConditionOperator; value: string }[];
+}
+
+// Plain-English starting points. Clicking one fills the form below so the
+// admin can read, adjust and then create it, never a silent change.
+const TEMPLATES: PolicyTemplate[] = [
+  {
+    title: "Require approval for deletes",
+    plain: "If an agent tries to delete anything, a person must sign off first.",
+    policyId: "destructive-needs-signoff",
+    name: "Destructive actions need human sign-off",
+    decision: "APPROVAL",
+    reason: "Deletes are irreversible: a named approver must sign off first",
+    conditions: [{ field: "toolActionClass", op: "eq", value: "DELETE" }],
+  },
+  {
+    title: "Block sensitive data in outbound messages",
+    plain: "If an agent sends something outside the company and it contains card numbers, SSNs or keys, stop it.",
+    policyId: "no-sensitive-data-outbound",
+    name: "No sensitive data in outbound messages",
+    decision: "BLOCK",
+    reason: "Outbound message contains sensitive data",
+    conditions: [
+      { field: "toolActionClass", op: "eq", value: "SEND_EXTERNAL" },
+      { field: "dlpFlagCount", op: "gt", value: "0" },
+    ],
+  },
+  {
+    title: "Review every external send",
+    plain: "Anything an agent sends outside the company is held for review.",
+    policyId: "external-send-review",
+    name: "External sends need review",
+    decision: "APPROVAL",
+    reason: "Anything sent outside the company is reviewed first",
+    conditions: [{ field: "toolActionClass", op: "eq", value: "SEND_EXTERNAL" }],
+  },
+  {
+    title: "Approval for expensive requests",
+    plain: "If a single request would cost more than $1, a person must approve it.",
+    policyId: "cost-guardrail",
+    name: "Cost guardrail",
+    decision: "APPROVAL",
+    reason: "Request exceeds the per-request cost limit",
+    conditions: [{ field: "requestedCost", op: "gt", value: "1" }],
+  },
+  {
+    title: "Block suspended agents",
+    plain: "An agent that has been suspended can't do anything.",
+    policyId: "suspended-agents-blocked",
+    name: "Suspended agents are blocked",
+    decision: "BLOCK",
+    reason: "Agent is suspended",
+    conditions: [{ field: "agentStatus", op: "eq", value: "suspended" }],
+  },
+];
+
 export default function PoliciesPage() {
   const [policies, setPolicies] = useState<PolicyRecord[]>([]);
   const { adminKey, setAdminKey, adminHeaders } = useAdminKey();
+  const { user, allows } = useAuth();
+  const canWrite = allows("policies:write");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,6 +114,18 @@ export default function PoliciesPage() {
     loadPolicies();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminKey]);
+
+  function applyTemplate(t: PolicyTemplate) {
+    setPolicyId(t.policyId);
+    setName(t.name);
+    setReason(t.reason);
+    setDecision(t.decision);
+    setScope("global");
+    setDefaultDeny(false);
+    setConditions(t.conditions.map((c) => ({ ...c })));
+    setError(null);
+    document.getElementById("policy-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   function updateCondition(index: number, patch: Partial<{ field: string; op: ConditionOperator; value: string }>) {
     setConditions((prev) => prev.map((c, i) => (i === index ? { ...c, ...patch } : c)));
@@ -115,18 +193,46 @@ export default function PoliciesPage() {
         history. Source: <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">lib/policyEngine.ts</code>.
       </p>
 
-      <div className="border border-warn/30 bg-warn/10 rounded-lg p-4 mb-8">
-        <p className="text-warn text-sm font-medium mb-1">This page has no access control by default</p>
-        <p className="text-ink-dim text-sm">
-          Same as <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">/settings/keys</code> — set{" "}
-          <code className="font-mono text-xs bg-elevated px-1.5 py-0.5 rounded">ADMIN_KEY</code> before deploying
-          this anywhere reachable by anyone but you.
-        </p>
-      </div>
+      {!user && (
+        <div className="border border-warn/30 bg-warn/10 rounded-lg p-4 mb-8">
+          <p className="text-warn text-sm font-medium mb-1">Not signed in</p>
+          <p className="text-ink-dim text-sm">Sign in to manage policies as a named person. Without a login this page falls back to the shared admin key.</p>
+        </div>
+      )}
+      {user && !canWrite && (
+        <div className="border border-info/30 bg-info/10 rounded-lg p-4 mb-8">
+          <p className="text-info text-sm font-medium mb-1">Read-only for your role</p>
+          <p className="text-ink-dim text-sm">Only administrators can create or change policies. You can see what is in force and test it with the dry-run below.</p>
+        </div>
+      )}
 
       <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
 
-      <div className="border border-line rounded-lg bg-surface p-5 mb-8">
+      {canWrite && (
+        <div className="mb-8">
+          <p className="text-ink text-sm font-medium mb-1">Start from a template</p>
+          <p className="text-ink-dim text-sm mb-3">Pick one to fill in the form below. You review it before anything is created.</p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            {TEMPLATES.map((t) => (
+              <button
+                key={t.policyId}
+                type="button"
+                onClick={() => applyTemplate(t)}
+                className="text-left border border-line rounded-lg bg-surface hover:border-signal-dim p-4 transition-colors"
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-ink text-sm font-medium">{t.title}</span>
+                  <Badge tone={t.decision === "BLOCK" ? "risk" : "warn"}>{t.decision}</Badge>
+                </div>
+                <p className="text-ink-dim text-xs">{t.plain}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {canWrite && (
+      <div id="policy-form" className="border border-line rounded-lg bg-surface p-5 mb-8">
         <p className="text-ink text-sm font-medium mb-3">Create a policy (single rule, one or more AND conditions)</p>
         <div className="grid grid-cols-2 gap-3 mb-3">
           <input value={policyId} onChange={(e) => setPolicyId(e.target.value)} placeholder="policy-id (slug)" className="bg-elevated border border-line-strong rounded px-3 py-2 text-sm text-ink" />
@@ -189,6 +295,7 @@ export default function PoliciesPage() {
           Create policy
         </button>
       </div>
+      )}
 
       <div className="border border-line rounded-lg bg-surface p-5 mb-8">
         <p className="text-ink text-sm font-medium mb-3">Dry-run tester — no side effects, nothing is actually enforced</p>

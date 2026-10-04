@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createPolicyVersion, listAllPolicyVersions } from "@/lib/policies";
+import { createPolicyVersion, getRulesForPolicy, listAllPolicyVersions } from "@/lib/policies";
 import { authorize } from "@/lib/access";
 import { recordAudit } from "@/lib/auditLog";
 import { CreatePolicyRuleInput } from "@/lib/policies";
@@ -15,7 +15,11 @@ import { CreatePolicyRuleInput } from "@/lib/policies";
 export async function GET(req: NextRequest) {
   const access = await authorize(req, "policies:read");
   if (!access.ok) return access.response;
-  const policies = await listAllPolicyVersions();
+  const versions = await listAllPolicyVersions();
+  // Rules are included so the UI and the governance report can say what each policy actually does.
+  const policies = await Promise.all(
+    versions.map(async (p) => ({ ...p, rules: await getRulesForPolicy(p.policyId, p.version) }))
+  );
   return NextResponse.json({ policies });
 }
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateUser, countUsers, createUser, normalizeEmail } from "@/lib/users";
 import { createSession, setSessionCookie } from "@/lib/sessions";
 import { recordAudit } from "@/lib/auditLog";
+import { rateLimit } from "@/lib/rateLimit";
 
 /**
  * First-run bootstrap: when no users exist yet and BOOTSTRAP_ADMIN_EMAIL /
@@ -38,7 +39,19 @@ async function ensureBootstrapAdmin(): Promise<void> {
   }
 }
 
+const LOGIN_MAX_PER_WINDOW = 20;
+const LOGIN_WINDOW_MS = 15 * 60_000;
+
 export async function POST(req: NextRequest) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const limit = rateLimit(`login:${ip}`, LOGIN_MAX_PER_WINDOW, LOGIN_WINDOW_MS);
+  if (!limit.ok) {
+    return NextResponse.json(
+      { error: "Too many sign-in attempts. Please wait a few minutes and try again." },
+      { status: 429, headers: { "Retry-After": String(limit.retryAfterSec) } }
+    );
+  }
+
   const body = await req.json().catch(() => null);
   if (!body || typeof body.email !== "string" || typeof body.password !== "string") {
     return NextResponse.json({ error: "email and password are required" }, { status: 400 });

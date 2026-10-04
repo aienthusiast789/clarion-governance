@@ -44,6 +44,7 @@ const ADMIN_ITEMS: NavItem[] = [
   { href: "/tools", label: "Tools", permission: "tools:read" },
   { href: "/simulator", label: "Simulator", permission: "simulator:use" },
   { href: "/audit", label: "Audit log", permission: "audit:read" },
+  { href: "/report", label: "Governance report", permission: "audit:read" },
   { href: "/settings/users", label: "Users", permission: "users:manage" },
   { href: "/settings/keys", label: "API Keys", permission: "keys:manage" },
 ];
@@ -151,7 +152,7 @@ export function NavLinks() {
   }, [canSeeApprovals, user?.id]);
 
   return (
-    <nav className="flex items-center gap-6 text-sm">
+    <nav className="flex items-center gap-5 text-sm whitespace-nowrap">
       {visible(DIRECT_ITEMS).map((item) => {
         const isActive = isItemActive(pathname, item.href);
         return (

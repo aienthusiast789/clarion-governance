@@ -18,6 +18,7 @@ interface AuthState {
   /** True when this deployment sets REQUIRE_LOGIN — every page except /login needs a session. */
   requireLogin: boolean;
   demoMode: boolean;
+  sso: { enabled: boolean; label?: string };
   loading: boolean;
   /** Whether the signed-in user's role grants a permission. False when signed out. */
   can: (permission: string) => boolean;
@@ -46,6 +47,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [permissions, setPermissions] = useState<string[]>([]);
   const [requireLogin, setRequireLogin] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
+  const [sso, setSso] = useState<{ enabled: boolean; label?: string }>({ enabled: false });
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
@@ -54,6 +56,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const data = await res.json().catch(() => ({}));
       setRequireLogin(Boolean(data.requireLogin));
       setDemoMode(Boolean(data.demoMode));
+      setSso(data.sso?.enabled ? { enabled: true, label: data.sso.label } : { enabled: false });
       if (res.ok && data.user) {
         setUser(data.user);
         setPermissions(data.permissions ?? []);
@@ -94,6 +97,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     permissions,
     requireLogin,
     demoMode,
+    sso,
     loading,
     can: (permission) => permissions.includes(permission),
     allows: (permission) => (user ? permissions.includes(permission) : !requireLogin),
