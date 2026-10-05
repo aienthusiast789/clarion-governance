@@ -9,6 +9,7 @@ import { calculateCost, calculateCostWithCache } from "@/lib/pricing";
 import { scanForSensitiveData } from "@/lib/dlp";
 import { scanForDestructiveActions } from "@/lib/actionSafety";
 import { addEvent } from "@/lib/db";
+import { gatewaySuspension } from "@/lib/assets";
 import { addBlockedSpawn } from "@/lib/blockedSpawns";
 import { addClarityBlock } from "@/lib/clarityBlocks";
 import { authenticate } from "@/lib/auth";
@@ -81,6 +82,17 @@ export async function POST(req: NextRequest) {
 
   const agentId = body.agentId || "unnamed-agent";
   const source = body.source || "custom_agent";
+  const project = typeof body.project === "string" && body.project.trim() ? body.project.trim().slice(0, 120) : undefined;
+  const person = typeof body.person === "string" && body.person.trim() ? body.person.trim().slice(0, 120) : undefined;
+
+  // Kill switch: a suspended Claude asset (for this project, or tenant-wide) stops gateway traffic before any model call.
+  const suspended = await gatewaySuspension(auth.clientId!, project);
+  if (suspended) {
+    return NextResponse.json(
+      { error: `Blocked: "${suspended.name}" is suspended in the AI asset registry.`, decision: "BLOCK", assetId: suspended.id },
+      { status: 403 }
+    );
+  }
 
   // Phase 1: trace_id and agent identity resolution. Reusing the existing
   // event-id/parentRequestId mechanism as the trace correlator rather than
@@ -275,6 +287,10 @@ export async function POST(req: NextRequest) {
       clientId: auth.clientId!,
       agentId,
       source,
+      aiTool: "claude",
+      project,
+      person,
+      feedMode: "live",
       originalPrompt: body.prompt,
       optimizedPrompt: userText,
       clarity,
@@ -334,6 +350,10 @@ export async function POST(req: NextRequest) {
       clientId: auth.clientId!,
       agentId,
       source,
+      aiTool: "claude",
+      project,
+      person,
+      feedMode: "live",
       originalPrompt: body.prompt,
       optimizedPrompt: optimized,
       clarity,

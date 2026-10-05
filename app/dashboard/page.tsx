@@ -19,6 +19,8 @@ import { FLAG_LABELS } from "@/lib/dlp";
 import { useAdminKey } from "@/lib/useAdminKey";
 import { AdminKeyInput } from "@/components/AdminKeyInput";
 import { HeadlineSummary } from "@/components/HeadlineSummary";
+import { AiEstate } from "@/components/AiEstate";
+import { toolLabel } from "@/lib/connectors/catalog";
 
 interface Stats {
   totalRequests: number;
@@ -122,6 +124,8 @@ export default function Dashboard() {
         spawnsBlocked={stats.blockedSpawnCount}
         pendingApprovals={pendingApprovals}
       />
+
+      <AiEstate />
 
       <div className="grid grid-cols-4 gap-4 mb-4">
         <StatCard label="Requests" value={stats.totalRequests.toString()} />
@@ -233,7 +237,11 @@ export default function Dashboard() {
                     </td>
                     <td className="px-5 py-2.5 text-ink font-mono text-xs">{e.agentId}</td>
                     <td className="px-5 py-2.5">
-                      <Badge tone={tierTone(e.router.tier)}>{MODEL_CONFIG[e.router.tier].label}</Badge>
+                      {e.aiTool && e.aiTool !== "claude" ? (
+                        <Badge tone="neutral">{toolLabel(e.aiTool)}</Badge>
+                      ) : (
+                        <Badge tone={tierTone(e.router.tier)}>{MODEL_CONFIG[e.router.tier].label}</Badge>
+                      )}
                     </td>
                     <td className="px-5 py-2.5 text-ink-dim text-xs font-mono">
                       {e.inputTokens.toLocaleString()} in / {e.outputTokens.toLocaleString()} out

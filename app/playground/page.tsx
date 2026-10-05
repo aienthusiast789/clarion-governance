@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { PipelineEvent } from "@/lib/types";
 import { PipelineTrace } from "@/components/PipelineTrace";
+import { useAuth } from "@/components/AuthProvider";
+import { PROJECTS } from "@/lib/connectors/directory";
 
 const EXAMPLES = [
   { label: "Rewrite email (cheap)", prompt: "Rewrite this email to sound more professional: hey can u get me that report by friday thx" },
@@ -40,6 +42,8 @@ const KB_PROMPTS = [
 export default function Playground() {
   const [prompt, setPrompt] = useState("");
   const [agentId, setAgentId] = useState("demo-agent");
+  const { user } = useAuth();
+  const [project, setProject] = useState(PROJECTS[0]);
   const [referenceContent, setReferenceContent] = useState("");
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<PipelineEvent | null>(null);
@@ -144,6 +148,8 @@ export default function Playground() {
           prompt,
           agentId,
           source: "custom_agent",
+          project,
+          person: user?.name,
           skipClarity,
           referenceContent: referenceContent.trim() || undefined,
         }),
@@ -358,6 +364,8 @@ export default function Playground() {
           prompt: `Subagent task #${i + 1}: investigate one part of the wider task independently.`,
           agentId,
           source: "custom_agent",
+          project,
+          person: user?.name,
           parentRequestId: parentId,
         }),
       });
@@ -395,6 +403,19 @@ export default function Playground() {
           onChange={(e) => setAgentId(e.target.value)}
           className="w-full bg-surface border border-line-strong rounded px-3 py-2 text-sm text-ink mb-4 focus:outline-none focus:border-signal"
         />
+
+        <label className="block text-xs font-mono text-ink-faint uppercase tracking-widest mb-1.5">
+          Project
+        </label>
+        <select
+          value={project}
+          onChange={(e) => setProject(e.target.value)}
+          className="w-full bg-surface border border-line-strong rounded px-3 py-2 text-sm text-ink mb-4 focus:outline-none focus:border-signal"
+        >
+          {PROJECTS.map((p) => (
+            <option key={p} value={p}>{p}</option>
+          ))}
+        </select>
 
         <label className="block text-xs font-mono text-ink-faint uppercase tracking-widest mb-1.5">
           Request

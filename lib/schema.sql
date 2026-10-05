@@ -455,3 +455,39 @@ CREATE TRIGGER audit_log_append_only
 
 -- Same self-approval guard as approvals: who triggered the request that produced this held response.
 ALTER TABLE held_responses ADD COLUMN IF NOT EXISTS requested_by TEXT;
+
+
+-- ---------------------------------------------------------------------------
+-- AI estate: which AI product an event came from, for which project, by whom.
+-- Additive only (ADD COLUMN IF NOT EXISTS) so existing databases upgrade in place.
+-- "source" (above) is the integration path (custom agent, MCP, ingested log);
+-- "ai_tool" is the AI product itself (Claude, M365 Copilot, ChatGPT, ...).
+-- ---------------------------------------------------------------------------
+ALTER TABLE events ADD COLUMN IF NOT EXISTS ai_tool TEXT NOT NULL DEFAULT 'claude';
+ALTER TABLE events ADD COLUMN IF NOT EXISTS project TEXT;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS person TEXT;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS feed_mode TEXT NOT NULL DEFAULT 'live';
+UPDATE events SET ai_tool = 'm365_copilot', feed_mode = 'live' WHERE source = 'copilot' AND ai_tool = 'claude';
+CREATE INDEX IF NOT EXISTS idx_events_ai_tool ON events(ai_tool);
+
+-- AI asset registry: the inventory of AI systems the organization knows about.
+CREATE TABLE IF NOT EXISTS ai_assets (
+  id UUID PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  ai_tool TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'assistant',
+  vendor TEXT NOT NULL DEFAULT '',
+  owner_name TEXT NOT NULL DEFAULT '',
+  department TEXT NOT NULL DEFAULT '',
+  project TEXT,
+  data_sensitivity TEXT NOT NULL DEFAULT 'internal',
+  risk_tier TEXT NOT NULL DEFAULT 'limited',
+  risk_rationale TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'approved',
+  enforcement TEXT NOT NULL DEFAULT 'observe',
+  last_review DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ai_assets_client ON ai_assets(client_id);

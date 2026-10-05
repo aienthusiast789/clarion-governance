@@ -16,6 +16,7 @@ const DIRECT_ITEMS: NavItem[] = [
   { href: "/playground", label: "Live console", permission: "console:use" },
   { href: "/dashboard", label: "Command center", permission: "dashboard:view" },
   { href: "/governance", label: "Governance", permission: "governance:read_raw" },
+  { href: "/assets", label: "AI registry", permission: "assets:read" },
   { href: "/approvals", label: "Approvals", permission: "approvals:read" },
   { href: "/policies", label: "Policies", permission: "policies:read" },
   { href: "/compliance", label: "Compliance", permission: "audit:read" },

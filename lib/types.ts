@@ -80,7 +80,15 @@ export interface PipelineEvent {
   timestamp: string;
   clientId: string;
   agentId: string;
-  source: "custom_agent" | "mcp" | "copilot";
+  source: "custom_agent" | "mcp" | "copilot" | "ingested";
+  /** Which AI product produced this event (see lib/connectors/catalog.ts). Defaults to "claude". */
+  aiTool?: string;
+  /** Engagement/project the usage belongs to — free text, set by the caller or the feed. */
+  project?: string;
+  /** The human behind the usage, when known (name or email). */
+  person?: string;
+  /** "live" = observed through the gateway or a real feed; "simulated" = demo feed shaped like the vendor's data. */
+  feedMode?: "live" | "simulated";
   originalPrompt: string;
   optimizedPrompt: string;
   clarity: ClarityResult;
@@ -124,6 +132,9 @@ export interface PipelineRequest {
   agentId: string;
   source: PipelineEvent["source"];
   prompt: string;
+  /** Optional attribution: the project/engagement and the person behind the request. */
+  project?: string;
+  person?: string;
   /** If the caller already answered a prior clarifying question, skip asking again. */
   skipClarity?: boolean;
   /**

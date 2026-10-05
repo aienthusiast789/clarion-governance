@@ -32,6 +32,9 @@ export const PERMISSIONS = [
   "simulator:use",
   "retention:purge",
   "demo:reset",
+  "assets:read",
+  "assets:write",
+  "connectors:sync",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -52,6 +55,9 @@ const MATRIX: Record<Role, readonly Permission[]> = {
     "simulator:use",
     "retention:purge",
     "demo:reset",
+    "assets:read",
+    "assets:write",
+    "connectors:sync",
   ],
   approver: [
     "dashboard:view",
@@ -61,6 +67,7 @@ const MATRIX: Record<Role, readonly Permission[]> = {
     "policies:read",
     "tools:read",
     "governance:read_raw",
+    "assets:read",
   ],
   auditor: [
     "dashboard:view",
@@ -72,6 +79,7 @@ const MATRIX: Record<Role, readonly Permission[]> = {
     "audit:read",
     "governance:read_raw",
     "simulator:use",
+    "assets:read",
   ],
   viewer: ["dashboard:view"],
 };
