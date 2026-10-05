@@ -11,6 +11,9 @@ import { addBlockedSpawn } from "./blockedSpawns";
 import { addClarityBlock } from "./clarityBlocks";
 import { recordAudit } from "./auditLog";
 import type { Role } from "./rbac";
+import { createAsset } from "./assets";
+import { syncAllSources } from "./connectors/registry";
+import { DIRECTORY, PROJECTS, seeded, pick } from "./connectors/directory";
 import type { PipelineEvent, ToolCallResult } from "./types";
 
 /**
@@ -129,8 +132,17 @@ const AGENT_PROFILES = [
   },
 ];
 
+/** Which engagement each seeded agent works on. */
+const AGENT_PROJECT: Record<string, string> = {
+  "finance-reporting-agent": PROJECTS[0],
+  "contract-review-agent": PROJECTS[1],
+  "support-triage-agent": PROJECTS[2],
+  "code-review-agent": PROJECTS[3],
+};
+
 function buildEvents(): PipelineEvent[] {
   const rand = mulberry32(20260610);
+  const attribution = seeded(99);
   const events: PipelineEvent[] = [];
   const now = Date.now();
   const total = 84;
@@ -153,6 +165,10 @@ function buildEvents(): PipelineEvent[] {
       clientId: DEMO_ORG,
       agentId: profile.id,
       source: rand() < 0.7 ? "custom_agent" : "mcp",
+      aiTool: "claude",
+      project: AGENT_PROJECT[profile.id] ?? PROJECTS[0],
+      person: pick(attribution, DIRECTORY).email,
+      feedMode: "simulated",
       originalPrompt: flagged ? `${prompt} Customer contact: dana.whitaker@example.com, 555-014-2297.` : prompt,
       optimizedPrompt: prompt,
       clarity: { ambiguous: false },
@@ -269,6 +285,28 @@ async function seedGovernance(adminEmail: string): Promise<void> {
   await updateAgent(DEMO_ORG, "finance-reporting-agent", { toolAllowlist: ["docs-search", "prod-db"] });
 }
 
+async function seedEstate(adminEmail: string): Promise<void> {
+  const reviewed = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+  const assets = [
+    { name: "Claude — Atlas Audit Automation", aiTool: "claude", kind: "agent", vendor: "Anthropic", ownerName: "Hannah Brooks", department: "Audit", project: PROJECTS[0], dataSensitivity: "restricted" as const, riskTier: "high" as const, riskRationale: "Reads client financial records and drafts audit conclusions. A wrong answer can reach a client.", status: "approved" as const, enforcement: "enforce" as const, lastReview: reviewed(21) },
+    { name: "Claude — Beacon Contract Review", aiTool: "claude", kind: "agent", vendor: "Anthropic", ownerName: "Nadia Haddad", department: "Audit", project: PROJECTS[1], dataSensitivity: "confidential" as const, riskTier: "limited" as const, riskRationale: "Summarizes contract terms for a human reviewer; no autonomous actions.", status: "approved" as const, enforcement: "enforce" as const, lastReview: reviewed(34) },
+    { name: "Claude — Cedar Tax Research", aiTool: "claude", kind: "assistant", vendor: "Anthropic", ownerName: "Tomás Herrera", department: "Tax", project: PROJECTS[2], dataSensitivity: "confidential" as const, riskTier: "limited" as const, riskRationale: "Research assistant over public tax guidance.", status: "approved" as const, enforcement: "enforce" as const, lastReview: reviewed(12) },
+    { name: "Microsoft 365 Copilot", aiTool: "m365_copilot", kind: "assistant", vendor: "Microsoft", ownerName: "Priya Shah", department: "Technology", project: null, dataSensitivity: "confidential" as const, riskTier: "limited" as const, riskRationale: "Firm-wide productivity assistant inside Word, Outlook, Teams and Excel.", status: "approved" as const, enforcement: "observe" as const, lastReview: reviewed(45) },
+    { name: "ChatGPT Enterprise", aiTool: "chatgpt", kind: "assistant", vendor: "OpenAI", ownerName: "Jonas Weber", department: "Advisory", project: null, dataSensitivity: "confidential" as const, riskTier: "limited" as const, riskRationale: "Pilot workspace for the advisory practice. Awaiting security review.", status: "under_review" as const, enforcement: "observe" as const, lastReview: null },
+    { name: "Databricks AI Assistant and Genie", aiTool: "databricks", kind: "assistant", vendor: "Databricks", ownerName: "Aiko Tanaka", department: "Technology", project: PROJECTS[3], dataSensitivity: "restricted" as const, riskTier: "high" as const, riskRationale: "Queries client data in the production lakehouse and can generate destructive SQL.", status: "approved" as const, enforcement: "observe" as const, lastReview: reviewed(28) },
+  ];
+  for (const a of assets) {
+    const created = await createAsset(DEMO_ORG, a);
+    await recordAudit({
+      clientId: DEMO_ORG, actorType: "user", actorId: adminEmail, actorRole: "admin",
+      action: "asset.register", targetType: "asset", targetId: created.id,
+      details: { name: created.name, aiTool: created.aiTool, riskTier: created.riskTier },
+    });
+  }
+  // Observed feeds run through the same adapters production would use; their input is simulated.
+  await syncAllSources(DEMO_ORG);
+}
+
 async function seedActivity(approverEmail: string): Promise<void> {
   for (const e of buildEvents()) await addEvent(e);
 
@@ -343,11 +381,12 @@ export async function resetDemo(actor: { label: string; role: string }): Promise
   await ensureSchema();
   await getPool().query(
     `TRUNCATE events, blocked_spawns, clarity_blocks, agents, governance_events, policies, policy_rules,
-              tools, approvals, attack_scenario_runs, held_responses RESTART IDENTITY CASCADE`
+              tools, approvals, attack_scenario_runs, held_responses, ai_assets RESTART IDENTITY CASCADE`
   );
   await seedUsers();
   await seedGovernance(DEMO_ACCOUNTS[0].email);
   await seedActivity(DEMO_ACCOUNTS[1].email);
+  await seedEstate(DEMO_ACCOUNTS[0].email);
   await recordAudit({
     clientId: DEMO_ORG,
     actorType: "user",

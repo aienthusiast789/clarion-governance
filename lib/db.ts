@@ -20,6 +20,10 @@ function rowToEvent(row: Record<string, unknown>): PipelineEvent {
     clientId: row.client_id as string,
     agentId: row.agent_id as string,
     source: row.source as PipelineEvent["source"],
+    aiTool: (row.ai_tool as string) ?? "claude",
+    project: (row.project as string) ?? undefined,
+    person: (row.person as string) ?? undefined,
+    feedMode: ((row.feed_mode as string) ?? "live") as "live" | "simulated",
     originalPrompt: row.original_prompt as string,
     optimizedPrompt: row.optimized_prompt as string,
     clarity: row.clarity as PipelineEvent["clarity"],
@@ -45,8 +49,9 @@ export async function addEvent(event: PipelineEvent): Promise<void> {
     `INSERT INTO events (
       id, timestamp, client_id, agent_id, source, original_prompt, optimized_prompt,
       clarity, router, response, input_tokens, output_tokens, cost_usd,
-      flags, action_flags, mocked, latency_ms, cache, reference_content_preview, subagent
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
+      flags, action_flags, mocked, latency_ms, cache, reference_content_preview, subagent,
+      ai_tool, project, person, feed_mode
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
     [
       event.id,
       event.timestamp,
@@ -68,6 +73,10 @@ export async function addEvent(event: PipelineEvent): Promise<void> {
       event.cache ? JSON.stringify(event.cache) : null,
       event.referenceContentPreview ?? null,
       event.subagent ? JSON.stringify(event.subagent) : null,
+      event.aiTool ?? "claude",
+      event.project ?? null,
+      event.person ?? null,
+      event.feedMode ?? "live",
     ]
   );
 }
@@ -100,8 +109,12 @@ export async function getStats(clientId?: string) {
   // never existed in the `events` table to filter for.
   const clarityTriggered = await countClarityBlocks(clientId);
 
+  // Model tiers and per-agent routing are properties of traffic Clarion routed itself (the gateway).
+  // Observed feeds (Copilot, ChatGPT, ...) carry only an estimated tier, so they stay out of these two views;
+  // they are broken out by tool in lib/estate.ts instead.
+  const routed = events.filter((e) => !e.aiTool || e.aiTool === "claude");
   const byTier: Record<string, { count: number; cost: number }> = {};
-  for (const e of events) {
+  for (const e of routed) {
     const tier = e.router.tier;
     if (!byTier[tier]) byTier[tier] = { count: 0, cost: 0 };
     byTier[tier].count += 1;
@@ -109,7 +122,7 @@ export async function getStats(clientId?: string) {
   }
 
   const byAgent: Record<string, { count: number; cost: number; flags: number }> = {};
-  for (const e of events) {
+  for (const e of routed) {
     if (!byAgent[e.agentId]) byAgent[e.agentId] = { count: 0, cost: 0, flags: 0 };
     byAgent[e.agentId].count += 1;
     byAgent[e.agentId].cost += e.costUsd;
