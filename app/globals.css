@@ -19,3 +19,13 @@ body {
   scrollbar-width: thin;
   scrollbar-color: #354569 #111a2e;
 }
+
+/* Printed pages (the governance report's "Save as PDF"): fixed margins so tables never touch the paper edge. */
+@media print {
+  @page {
+    margin: 14mm;
+  }
+  body {
+    background: #fff !important;
+  }
+}
