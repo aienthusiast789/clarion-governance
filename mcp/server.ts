@@ -9,6 +9,7 @@ import { routeRequest } from "../lib/router";
 import { scanForSensitiveData, FLAG_LABELS } from "../lib/dlp";
 import { calculateCost, MODEL_CONFIG, estimateTokens } from "../lib/pricing";
 import { addEvent } from "../lib/db";
+import { applyPiiGate, textForStorage, PII_BLOCK_REASON } from "../lib/piiGate";
 import { PipelineEvent, ModelTier, GovernanceAction } from "../lib/types";
 import { randomUUID } from "crypto";
 import { resolveOrRegisterAgent } from "../lib/agents";
@@ -44,7 +45,13 @@ server.tool(
   "Check whether a user request is too ambiguous to act on safely. Returns whether to ask a clarifying question before proceeding, and what to ask.",
   { prompt: z.string().describe("The user's raw request") },
   async ({ prompt }) => {
-    const result = await checkClarity(prompt);
+    // The clarity check can call a model, so gate the text first.
+    const gate = applyPiiGate(prompt);
+    if (!gate.allowed) {
+      const blocked = { status: "data_blocked", reason: PII_BLOCK_REASON, flags: gate.flags };
+      return { content: [{ type: "text", text: JSON.stringify(blocked, null, 2) }] };
+    }
+    const result = await checkClarity(gate.prompt);
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   }
 );
@@ -170,8 +177,8 @@ server.tool(
       clientId,
       agentId,
       source: "mcp",
-      originalPrompt: prompt,
-      optimizedPrompt: prompt,
+      originalPrompt: textForStorage(prompt),
+      optimizedPrompt: textForStorage(prompt),
       clarity: { ambiguous: false, reason: "Resolved by calling agent via MCP" },
       router: {
         tier: tier as ModelTier,
@@ -181,7 +188,7 @@ server.tool(
         effort: "medium",
         effortReason: "Not determined by this service — the calling agent made the call itself via MCP",
       },
-      response,
+      response: textForStorage(response),
       inputTokens,
       outputTokens,
       costUsd,

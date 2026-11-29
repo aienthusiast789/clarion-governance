@@ -101,8 +101,9 @@ which is what made the old JSON-file approach a hard blocker there specifically.
 ## Document upload (Live console)
 
 Upload a real document — `.txt`, `.md`, `.csv`, `.json`, `.log` (read directly in the
-browser), or `.pdf`, `.docx`, `.xlsx`, `.xls` (parsed server-side via `pdf-parse`,
-`mammoth`, and `xlsx`) — as reference content. Its extracted text flows into the same
+browser), or `.pdf`, `.docx` (parsed server-side via `pdf-parse` and `mammoth`) —
+as reference content. Excel uploads (`.xlsx`, `.xls`) are turned off for security
+reasons; export the sheet as CSV instead. The document text flows into the same
 `referenceContent` field the caching feature already uses, so uploading a document and
 asking a question about it produces a real input-token count covering **both** the
 document and the prompt together — not two separate estimates. This was already true of
@@ -111,7 +112,7 @@ token counts, whether from real Anthropic usage data or the local estimate), so 
 work here was specifically getting real text out of binary formats, not new token math.
 
 Verified against real generated test files (not just trusting the parser libraries): a
-real `.pdf`, `.docx`, and `.xlsx` were each parsed and the extracted text matched exactly
+real `.pdf` and `.docx` were each parsed and the extracted text matched exactly
 what was written into the source file. One real bug was found and fixed in the process —
 `pdf-parse` (built on `pdfjs-dist`) tries to load a worker file via a relative path that
 Next.js's server bundler doesn't preserve; fixed by pointing `PDFParse.setWorker()` at the

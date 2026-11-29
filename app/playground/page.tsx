@@ -65,7 +65,7 @@ export default function Playground() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const MAX_TEXT_UPLOAD_BYTES = 500_000; // plain text files, read client-side
-  const PARSED_FORMATS = [".pdf", ".docx", ".xlsx", ".xls"];
+  const PARSED_FORMATS = [".pdf", ".docx"];
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -77,8 +77,13 @@ export default function Playground() {
     const lowerName = file.name.toLowerCase();
     const needsServerParsing = PARSED_FORMATS.some((ext) => lowerName.endsWith(ext));
 
+    if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xls")) {
+      setUploadError("Excel uploads are turned off. Export the sheet as a CSV file and upload that instead.");
+      return;
+    }
+
     if (needsServerParsing) {
-      // PDF/DOCX/Excel — real parsing, done server-side (lib for these
+      // PDF/DOCX — real parsing, done server-side (lib for these
       // don't run meaningfully in a browser via FileReader; see
       // app/api/parse-document/route.ts for why this is a server route).
       setParsing(true);
@@ -120,7 +125,7 @@ export default function Playground() {
       const controlCharRatio = (text.match(/[\x00-\x08\x0E-\x1F]/g)?.length ?? 0) / Math.max(1, text.length);
       if (controlCharRatio > 0.02) {
         setUploadError(
-          `"${file.name}" looks like a binary format this app doesn't parse (PDF/DOCX/XLSX are supported — see the upload button; other binary formats like images aren't).`
+          `"${file.name}" looks like a binary format this app doesn't parse (PDF and DOCX are supported — see the upload button; other binary formats like images aren't).`
         );
         return;
       }
@@ -156,7 +161,18 @@ export default function Playground() {
       });
       const data = await res.json();
 
-      if (data.status === "clarification_needed") {
+      if (data.status === "data_blocked") {
+        setPolicyBlocked({ reason: data.reason, policyId: null });
+        setClarifyQuestion(null);
+        setSpawnBlocked(null);
+        setApprovalPending(null);
+        sessionStorage.removeItem(PENDING_APPROVAL_STORAGE_KEY);
+        setApprovalResolution(null);
+        setResponseBlocked(null);
+        setHeldResponsePending(null);
+        sessionStorage.removeItem(PENDING_HELD_RESPONSE_STORAGE_KEY);
+        setHeldResponseResolution(null);
+      } else if (data.status === "clarification_needed") {
         setClarifyQuestion(data.clarity.question);
         setSpawnBlocked(null);
         setPolicyBlocked(null);
@@ -443,7 +459,7 @@ export default function Playground() {
             <input
               ref={fileInputRef}
               type="file"
-              accept=".txt,.md,.csv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain"
+              accept=".txt,.md,.csv,.json,.log,.pdf,.docx,text/plain"
               onChange={handleFileUpload}
               className="hidden"
             />
@@ -459,7 +475,7 @@ export default function Playground() {
           value={referenceContent}
           onChange={(e) => { setReferenceContent(e.target.value); setUploadedFileName(null); }}
           rows={4}
-          placeholder="Paste a knowledge base, policy doc, or few-shot examples here — or upload a .txt, .md, .pdf, .docx, .xlsx, or .xls file above"
+          placeholder="Paste a knowledge base, policy doc, or few-shot examples here — or upload a .txt, .md, .csv, .pdf, or .docx file above"
           className="w-full bg-surface border border-line-strong rounded px-3 py-2 text-xs text-ink mb-1 focus:outline-none focus:border-signal resize-none font-mono"
         />
         {uploadedFileName && !uploadError && (

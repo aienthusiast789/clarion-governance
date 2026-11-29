@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { PDFParse } from "pdf-parse";
 import mammoth from "mammoth";
-import * as XLSX from "xlsx";
 import path from "path";
 import { estimateTokens } from "@/lib/pricing";
 
@@ -28,6 +27,7 @@ PDFParse.setWorker(path.join(process.cwd(), "node_modules", "pdf-parse", "dist",
  */
 
 const MAX_UPLOAD_BYTES = 5_000_000;
+const EXCEL_OFF_MESSAGE = "Excel uploads are turned off. Export the sheet as a CSV file and upload that instead.";
 const MAX_EXTRACTED_TOKENS = 50_000;
 
 function truncateIfNeeded(text: string): { text: string; truncated: boolean } {
@@ -67,18 +67,12 @@ export async function POST(req: NextRequest) {
       const result = await mammoth.extractRawText({ buffer });
       extractedText = result.value;
     } else if (filename.endsWith(".xlsx") || filename.endsWith(".xls")) {
-      const workbook = XLSX.read(buffer, { type: "buffer" });
-      // Concatenate every sheet, labeled, as CSV — a readable, information-
-      // dense text representation a model can actually use as reference
-      // content, rather than trying to preserve exact spreadsheet formatting.
-      extractedText = workbook.SheetNames.map((name) => {
-        const sheet = workbook.Sheets[name];
-        const csv = XLSX.utils.sheet_to_csv(sheet);
-        return `--- Sheet: ${name} ---\n${csv}`;
-      }).join("\n\n");
+      // Turned off: the spreadsheet library had unfixed security warnings on
+      // the npm registry, and this route reads files from anyone who can reach it.
+      return NextResponse.json({ error: EXCEL_OFF_MESSAGE }, { status: 400 });
     } else {
       return NextResponse.json(
-        { error: `Unsupported file type. This endpoint parses .pdf, .docx, .xlsx, and .xls — for plain text files, upload is handled directly in the browser instead.` },
+        { error: `Unsupported file type. This endpoint parses .pdf and .docx — for plain text files, upload is handled directly in the browser instead.` },
         { status: 400 }
       );
     }

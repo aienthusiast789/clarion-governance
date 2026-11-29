@@ -4,7 +4,7 @@ import { PreflightRequest, PreflightDecision, GovernanceAction } from "@/lib/typ
 import { checkClarity } from "@/lib/clarity";
 import { optimizePrompt } from "@/lib/optimizer";
 import { routeRequest } from "@/lib/router";
-import { scanForSensitiveData } from "@/lib/dlp";
+import { applyPiiGate, PII_BLOCK_REASON } from "@/lib/piiGate";
 import { authenticate } from "@/lib/auth";
 import { resolveOrRegisterAgent } from "@/lib/agents";
 import { recordGovernanceEvent } from "@/lib/governanceEvents";
@@ -52,7 +52,30 @@ export async function POST(req: NextRequest) {
     actionType: "model_call",
   });
 
-  const promptFlags = scanForSensitiveData(body.prompt, "prompt");
+  // Same pre-model data gate as the Gateway. The client makes its own model
+  // call in this pattern, so it must respect this result; we cannot force it to.
+  const gate = applyPiiGate(body.prompt, body.referenceContent);
+  if (!gate.allowed) {
+    await recordGovernanceEvent({
+      traceId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "preflight_check",
+      action: baseGovernanceAction(),
+      decision: "BLOCK",
+      findings: { reason: PII_BLOCK_REASON, dataGate: gate.mode, flags: gate.flags },
+      costUsd: 0,
+    });
+    const blocked: PreflightDecision = {
+      status: "data_blocked",
+      clarity: { ambiguous: false, reason: PII_BLOCK_REASON },
+      promptFlags: gate.flags,
+    };
+    return NextResponse.json(blocked);
+  }
+  body.prompt = gate.prompt;
+  if (gate.referenceContent !== undefined) body.referenceContent = gate.referenceContent;
+  const promptFlags = gate.flags;
 
   const clarity = body.skipClarity
     ? { ambiguous: false, reason: "Clarification already provided by caller" }

@@ -114,7 +114,7 @@ export default function GovernancePage() {
       <p className="text-ink-dim text-sm mb-6 max-w-2xl">
         Every governance decision across Gateway, Pre-flight, and MCP, correlated by trace ID. Click a row to see
         the full timeline for that trace — including a blocked → approved → executed chain, where applicable.
-        Sensitive prompt/response content is redacted unless viewed with admin access.
+        Prompt and reply text is hidden unless viewed with admin or reviewer access.
       </p>
 
       <AdminKeyInput adminKey={adminKey} setAdminKey={setAdminKey} />
@@ -225,7 +225,7 @@ export default function GovernancePage() {
                                       policy: {t.policyId} v{t.policyVersion}
                                     </span>
                                   )}
-                                  {t.redacted && <Badge tone="warn">redacted</Badge>}
+                                  {t.redacted && <Badge tone="warn">text hidden</Badge>}
                                 </div>
                                 {t.detail?.prompt && (
                                   <p className="text-ink-dim text-xs font-mono mb-1">prompt: {t.detail.prompt.slice(0, 200)}</p>

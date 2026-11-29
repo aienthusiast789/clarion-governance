@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { randomUUID } from "crypto";
 import { redactSensitiveData } from "@/lib/dlp";
-import { getTraceTimeline, searchGovernanceEvents, eventsToCsv } from "@/lib/traceExplorer";
+import { getTraceTimeline, searchGovernanceEvents, eventsToCsv, HIDDEN_TEXT } from "@/lib/traceExplorer";
 import { recordGovernanceEvent } from "@/lib/governanceEvents";
 import { GovernanceAction } from "@/lib/types";
 import { getPool } from "@/lib/pgClient";
@@ -35,7 +35,7 @@ describe("Phase 5 — redaction", () => {
 });
 
 describe("Phase 5 — trace timeline correlation and redaction", () => {
-  it("an unauthorized viewer sees redacted content for a trace containing sensitive data", async () => {
+  it("an unauthorized viewer sees no text for a trace containing sensitive data", async () => {
     await recordGovernanceEvent({
       traceId: "redact-trace-1",
       clientId: "client-r",
@@ -52,7 +52,7 @@ describe("Phase 5 — trace timeline correlation and redaction", () => {
     );
 
     const unauthorized = await getTraceTimeline("redact-trace-1", false);
-    expect(unauthorized[0].detail?.prompt).toContain("[REDACTED:email]");
+    expect(unauthorized[0].detail?.prompt).toBe(HIDDEN_TEXT);
     expect(unauthorized[0].redacted).toBe(true);
 
     const authorized = await getTraceTimeline("redact-trace-1", true);
@@ -60,7 +60,7 @@ describe("Phase 5 — trace timeline correlation and redaction", () => {
     expect(authorized[0].redacted).toBe(false);
   });
 
-  it("a trace with no sensitive content is never marked redacted, even for an unauthorized viewer", async () => {
+  it("ordinary text is hidden from an unauthorized viewer too, and shown to an authorized one", async () => {
     await recordGovernanceEvent({
       traceId: "no-redact-trace-1",
       clientId: "client-r2",
@@ -77,8 +77,10 @@ describe("Phase 5 — trace timeline correlation and redaction", () => {
     );
 
     const result = await getTraceTimeline("no-redact-trace-1", false);
-    expect(result[0].redacted).toBe(false);
-    expect(result[0].detail?.prompt).toBe("help me");
+    expect(result[0].redacted).toBe(true);
+    expect(result[0].detail?.prompt).toBe(HIDDEN_TEXT);
+    const authorized = await getTraceTimeline("no-redact-trace-1", true);
+    expect(authorized[0].detail?.prompt).toBe("help me");
   });
 });
 
