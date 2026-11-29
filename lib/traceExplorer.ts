@@ -2,8 +2,7 @@ import { getGovernanceEvents, getGovernanceEventsByTrace } from "./governanceEve
 import { getEvents } from "./db";
 import { getClarityBlockByTraceId } from "./clarityBlocks";
 import { getBlockedSpawnByTraceId } from "./blockedSpawns";
-import { redactSensitiveData, scanForSensitiveData } from "./dlp";
-import { GovernanceEventRecord } from "./types";
+import { GovernanceAction, GovernanceEventRecord } from "./types";
 
 /**
  * The unifying read layer Phase 5 needs. governance_events (Phase 1) only
@@ -14,6 +13,27 @@ import { GovernanceEventRecord } from "./types";
  * those tables, this module correlates them by trace_id at read time —
  * additive, no existing table touched.
  */
+
+/** Shown to viewers without raw-content access, in place of any prompt, question or reply. */
+export const HIDDEN_TEXT = "[hidden: admin or reviewer access required]";
+
+/**
+ * Removes anything that can carry user or model text from a governance record:
+ * tool-call arguments, targets and destinations, and clarification questions
+ * (with their reason, which can quote the prompt).
+ */
+export function hideRecordContent<T extends { action?: GovernanceAction; findings: Record<string, unknown> | null }>(record: T): T {
+  const safe: T = { ...record };
+  if (safe.action) {
+    const { arguments: _args, target: _target, destination: _destination, ...action } = safe.action;
+    safe.action = action;
+  }
+  if (safe.findings && "question" in safe.findings) {
+    const { question: _question, reason: _reason, ...findings } = safe.findings;
+    safe.findings = findings;
+  }
+  return safe;
+}
 
 export interface TraceDetailEntry {
   eventId: string;
@@ -35,16 +55,14 @@ export interface TraceDetailEntry {
     question?: string;
     blockReason?: string;
   } | null;
-  /** True if this entry's detail contains sensitive data AND was masked for this viewer — spec: "sensitive traces are restricted to authorized users." */
+  /** True if text in this entry was hidden from this viewer. */
   redacted: boolean;
 }
 
 /**
  * Assembles one governance_events row into a rich entry by correlating it
  * with the legacy table its event_type implies. isAuthorized controls
- * whether sensitive prompt/response content is shown raw or redacted —
- * the DLP scan runs regardless, since the flag findings themselves aren't
- * sensitive (only the raw values they were found in are).
+ * whether prompt, question and reply text is shown or hidden.
  */
 async function enrichEvent(event: GovernanceEventRecord, isAuthorized: boolean): Promise<TraceDetailEntry> {
   let detail: TraceDetailEntry["detail"] = null;
@@ -66,18 +84,15 @@ async function enrichEvent(event: GovernanceEventRecord, isAuthorized: boolean):
     detail = { prompt: JSON.stringify(event.action.arguments ?? {}) };
   }
 
+  // Without raw-content access, hide ALL text. Pattern-based masking alone
+  // let ordinary text (and withheld replies) through.
   let redacted = false;
   if (detail && !isAuthorized) {
-    const original = detail;
-    const masked: typeof original = { ...original };
-    for (const field of ["prompt", "response"] as const) {
-      const value = original[field];
-      if (typeof value === "string") {
-        const flags = scanForSensitiveData(value, "prompt");
-        if (flags.length > 0) {
-          masked[field] = redactSensitiveData(value);
-          redacted = true;
-        }
+    const masked: NonNullable<typeof detail> = { ...detail };
+    for (const field of ["prompt", "response", "question"] as const) {
+      if (masked[field]) {
+        masked[field] = HIDDEN_TEXT;
+        redacted = true;
       }
     }
     detail = masked;
@@ -94,7 +109,7 @@ async function enrichEvent(event: GovernanceEventRecord, isAuthorized: boolean):
     policyId: event.policyId,
     policyVersion: event.policyVersion,
     costUsd: event.costUsd,
-    findings: event.findings,
+    findings: isAuthorized ? event.findings : hideRecordContent({ findings: event.findings }).findings,
     detail,
     redacted,
   };
@@ -130,7 +145,7 @@ export async function searchGovernanceEvents(clientId: string, filters: Governan
       (e) =>
         e.agentId.toLowerCase().includes(term) ||
         e.traceId.toLowerCase().includes(term) ||
-        (e.findings ? JSON.stringify(e.findings).toLowerCase().includes(term) : false)
+        (e.findings ? JSON.stringify(hideRecordContent({ findings: e.findings }).findings).toLowerCase().includes(term) : false)
     );
   }
   return events;

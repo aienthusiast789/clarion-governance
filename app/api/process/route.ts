@@ -7,6 +7,7 @@ import { routeRequest } from "@/lib/router";
 import { callClaude, callClaudeWithCaching } from "@/lib/claude";
 import { calculateCost, calculateCostWithCache } from "@/lib/pricing";
 import { scanForSensitiveData } from "@/lib/dlp";
+import { applyPiiGate, PII_BLOCK_REASON } from "@/lib/piiGate";
 import { scanForDestructiveActions } from "@/lib/actionSafety";
 import { addEvent } from "@/lib/db";
 import { gatewaySuspension } from "@/lib/assets";
@@ -17,10 +18,11 @@ import { resolveSubagentContext } from "@/lib/subagentGovernor";
 import { resolveOrRegisterAgent } from "@/lib/agents";
 import { recordGovernanceEvent } from "@/lib/governanceEvents";
 import { evaluatePolicyEngine } from "@/lib/policyEngine";
-import { GovernanceAction, PolicyDecisionResult } from "@/lib/types";
+import { GovernanceAction, GovernanceDecision, PolicyDecisionResult } from "@/lib/types";
 import { estimateTokens } from "@/lib/pricing";
 import { createApprovalRequest, getApproval, hashRequestBody } from "@/lib/approvals";
 import { createHeldResponse } from "@/lib/heldResponses";
+import { WITHHELD_BLOCKED_REPLY, WITHHELD_HELD_REPLY, WITHHELD_UNCHECKED_REPLY } from "@/lib/withheldReply";
 
 /** Only Sonnet/Opus tiers document effort support; Haiku doesn't, so never send it there. */
 function effortForTier(tier: string, effort: EffortLevel): EffortLevel | undefined {
@@ -147,7 +149,28 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  const promptFlags = scanForSensitiveData(body.prompt, "prompt");
+  // Pre-model data gate: must stay ahead of the clarity check (which can call
+  // a model) and every step that saves the prompt. Errors here stop the request.
+  const gate = applyPiiGate(body.prompt, body.referenceContent);
+  if (!gate.allowed) {
+    await recordGovernanceEvent({
+      traceId,
+      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "model_call_completed",
+      action: baseGovernanceAction(),
+      decision: "BLOCK",
+      // Categories and counts only - never the detected values.
+      findings: { reason: PII_BLOCK_REASON, dataGate: gate.mode, flags: gate.flags },
+      costUsd: 0,
+    });
+    return NextResponse.json({ status: "data_blocked", reason: PII_BLOCK_REASON, flags: gate.flags, traceId });
+  }
+  // From here on, only the gated text is used (model calls, logs, approvals).
+  body.prompt = gate.prompt;
+  if (gate.referenceContent !== undefined) body.referenceContent = gate.referenceContent;
+  const promptFlags = gate.flags;
 
   const clarity = body.skipClarity
     ? { ambiguous: false, reason: "Clarification already provided by caller" }
@@ -316,17 +339,6 @@ export async function POST(req: NextRequest) {
       subagent: subagentResolution.info,
       ...(result.speed !== undefined ? { speed: result.speed } : {}),
     };
-    await recordGovernanceEvent({
-      traceId,
-      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
-      clientId: auth.clientId!,
-      agentId,
-      eventType: "model_call_completed",
-      action: { ...baseGovernanceAction(), modelId: decision.model, requestedCost: breakdown.totalCost },
-      decision: "ALLOW",
-      findings: { dlpFlagCount: event.flags.length, actionFlagCount: actionFlags.length },
-      costUsd: breakdown.totalCost,
-    });
   } else {
     // --- Plain optimizer path ---
     const { optimized } = optimizePrompt(body.prompt);
@@ -369,20 +381,7 @@ export async function POST(req: NextRequest) {
       subagent: subagentResolution.info,
       ...(result.speed !== undefined ? { speed: result.speed } : {}),
     };
-    await recordGovernanceEvent({
-      traceId,
-      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
-      clientId: auth.clientId!,
-      agentId,
-      eventType: "model_call_completed",
-      action: { ...baseGovernanceAction(), modelId: decision.model, requestedCost: costUsd },
-      decision: "ALLOW",
-      findings: { dlpFlagCount: event.flags.length, actionFlagCount: actionFlags.length },
-      costUsd,
-    });
   }
-
-  await addEvent(event);
 
   /**
    * Post-generation destructive-action check — Gateway only. This is a
@@ -401,62 +400,84 @@ export async function POST(req: NextRequest) {
    * "Block" here can only mean withholding the response — the model call
    * already happened, so the cost is already spent either way. That cost
    * is recorded honestly on both outcomes below, never as $0.
+   *
+   * The check runs BEFORE the event is saved. A blocked or held reply must
+   * never reach the events table, which feeds the trace view and dashboard.
+   * A held reply lives only in held_responses until a reviewer decides.
    */
-  if (event.actionFlags.length > 0) {
-    const postGenAction = { ...baseGovernanceAction(), modelId: event.router.model, requestedCost: event.costUsd };
-    const postGenPolicyResult = await evaluatePolicyEngine(postGenAction, {
-      agentStatus: agent.status,
-      dlpFlagCount: event.flags.length,
-      actionFlagCount: event.actionFlags.length,
+  const completed = event;
+
+  // One governance record per model call, carrying the final decision.
+  const saveOutcome = async (
+    outcome: GovernanceDecision,
+    storedReply: string,
+    policy?: { policyId?: string | null; policyVersion?: number | null; reason?: string }
+  ) => {
+    await addEvent({ ...completed, response: storedReply });
+    await recordGovernanceEvent({
+      traceId,
+      parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
+      clientId: auth.clientId!,
+      agentId,
+      eventType: "model_call_completed",
+      action: { ...baseGovernanceAction(), modelId: completed.router.model, requestedCost: completed.costUsd },
+      decision: outcome,
+      policyId: policy?.policyId ?? undefined,
+      policyVersion: policy?.policyVersion ?? undefined,
+      findings: {
+        dlpFlagCount: completed.flags.length,
+        actionFlagCount: completed.actionFlags.length,
+        ...(policy ? { reason: policy.reason, postGeneration: true } : {}),
+      },
+      costUsd: completed.costUsd,
     });
+  };
+
+  if (completed.actionFlags.length > 0) {
+    let postGenPolicyResult;
+    let heldResponseId: string | undefined;
+    try {
+      const postGenAction = { ...baseGovernanceAction(), modelId: completed.router.model, requestedCost: completed.costUsd };
+      postGenPolicyResult = await evaluatePolicyEngine(postGenAction, {
+        agentStatus: agent.status,
+        dlpFlagCount: completed.flags.length,
+        actionFlagCount: completed.actionFlags.length,
+      });
+
+      if (postGenPolicyResult.decision === "APPROVAL") {
+        const held = await createHeldResponse({
+          traceId,
+          clientId: auth.clientId!,
+          agentId,
+          requestedBy: auth.userLabel,
+          originalPrompt: body.prompt,
+          responseText: completed.response,
+          actionFlags: completed.actionFlags,
+          policyId: postGenPolicyResult.policyId ?? undefined,
+          policyVersion: postGenPolicyResult.policyVersion ?? undefined,
+          reason: postGenPolicyResult.reason,
+          costUsd: completed.costUsd,
+        });
+        heldResponseId = held.id;
+      }
+    } catch (error) {
+      // The check did not finish: keep the cost on record, but not the unchecked reply.
+      await addEvent({ ...completed, response: WITHHELD_UNCHECKED_REPLY });
+      throw error;
+    }
 
     if (postGenPolicyResult.decision === "BLOCK") {
-      await recordGovernanceEvent({
-        traceId,
-        parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
-        clientId: auth.clientId!,
-        agentId,
-        eventType: "model_call_completed",
-        action: postGenAction,
-        decision: "BLOCK",
-        policyId: postGenPolicyResult.policyId ?? undefined,
-        policyVersion: postGenPolicyResult.policyVersion ?? undefined,
-        findings: { reason: postGenPolicyResult.reason, actionFlagCount: event.actionFlags.length, postGeneration: true },
-        costUsd: event.costUsd,
-      });
-      return NextResponse.json({ status: "response_blocked", reason: postGenPolicyResult.reason, traceId, costUsd: event.costUsd });
+      await saveOutcome("BLOCK", WITHHELD_BLOCKED_REPLY, postGenPolicyResult);
+      return NextResponse.json({ status: "response_blocked", reason: postGenPolicyResult.reason, traceId, costUsd: completed.costUsd });
     }
 
     if (postGenPolicyResult.decision === "APPROVAL") {
-      const held = await createHeldResponse({
-        traceId,
-        clientId: auth.clientId!,
-        agentId,
-        requestedBy: auth.userLabel,
-        originalPrompt: body.prompt,
-        responseText: event.response,
-        actionFlags: event.actionFlags,
-        policyId: postGenPolicyResult.policyId ?? undefined,
-        policyVersion: postGenPolicyResult.policyVersion ?? undefined,
-        reason: postGenPolicyResult.reason,
-        costUsd: event.costUsd,
-      });
-      await recordGovernanceEvent({
-        traceId,
-        parentTraceId: body.approvalOriginTraceId ?? body.parentRequestId,
-        clientId: auth.clientId!,
-        agentId,
-        eventType: "model_call_completed",
-        action: postGenAction,
-        decision: "APPROVAL",
-        policyId: postGenPolicyResult.policyId ?? undefined,
-        policyVersion: postGenPolicyResult.policyVersion ?? undefined,
-        findings: { reason: postGenPolicyResult.reason, actionFlagCount: event.actionFlags.length, postGeneration: true },
-        costUsd: event.costUsd,
-      });
-      return NextResponse.json({ status: "response_held_for_review", reason: postGenPolicyResult.reason, heldResponseId: held.id, traceId });
+      await saveOutcome("APPROVAL", WITHHELD_HELD_REPLY, postGenPolicyResult);
+      return NextResponse.json({ status: "response_held_for_review", reason: postGenPolicyResult.reason, heldResponseId, traceId });
     }
   }
+
+  await saveOutcome("ALLOW", completed.response);
 
   return NextResponse.json({ status: "completed", event });
 }

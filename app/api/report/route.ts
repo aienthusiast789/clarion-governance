@@ -5,6 +5,7 @@ import { calculateCost, calculateSessionRuntimeCost } from "@/lib/pricing";
 import { scanForSensitiveData } from "@/lib/dlp";
 import { scanForDestructiveActions } from "@/lib/actionSafety";
 import { addEvent } from "@/lib/db";
+import { textForStorage } from "@/lib/piiGate";
 import { authenticate } from "@/lib/auth";
 import { resolveOrRegisterAgent } from "@/lib/agents";
 import { recordGovernanceEvent } from "@/lib/governanceEvents";
@@ -72,8 +73,8 @@ export async function POST(req: NextRequest) {
     clientId: auth.clientId!,
     agentId,
     source: "custom_agent",
-    originalPrompt: body.prompt,
-    optimizedPrompt: body.prompt,
+    originalPrompt: textForStorage(body.prompt),
+    optimizedPrompt: textForStorage(body.prompt),
     clarity: { ambiguous: false, reason: "Resolved in prior /api/check call" },
     router: {
       tier: body.tier,
@@ -83,7 +84,7 @@ export async function POST(req: NextRequest) {
       effort: "medium",
       effortReason: "Not determined by this service — client made the call themselves under Pattern B",
     },
-    response: body.response,
+    response: textForStorage(body.response),
     inputTokens: body.inputTokens,
     outputTokens: body.outputTokens,
     costUsd,

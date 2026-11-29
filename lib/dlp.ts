@@ -12,7 +12,7 @@ const PATTERNS: { category: FlagCategory; regex: RegExp }[] = [
   { category: "phone", regex: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g },
   { category: "ssn", regex: /\b\d{3}-\d{2}-\d{4}\b/g },
   { category: "credit_card", regex: /\b(?:\d[ -]*?){13,16}\b/g },
-  { category: "api_key", regex: /\b(sk|pk|api)[-_][a-zA-Z0-9]{16,}\b/gi },
+  { category: "api_key", regex: /\bsk-(?:ant|proj)-[a-zA-Z0-9_-]{16,}|\b(?:sk|pk|api)[-_][a-zA-Z0-9]{16,}\b/gi },
   { category: "aws_key", regex: /\bAKIA[0-9A-Z]{16}\b/g },
 ];
 

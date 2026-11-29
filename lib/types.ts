@@ -11,7 +11,11 @@ export interface DlpFlag {
   location: "prompt" | "response";
 }
 
+export type ClarityReasonCode = "NO_ACTION" | "NO_TARGET" | "NO_CONTENT" | "NO_CONTEXT" | "NO_SCOPE";
+
 export interface ClarityResult {
+  /** Set when the LLM judge names why a request is unclear. */
+  reasonCode?: ClarityReasonCode;
   ambiguous: boolean;
   question?: string;
   reason?: string;
@@ -183,7 +187,7 @@ export interface PreflightRequest {
 }
 
 export interface PreflightDecision {
-  status: "proceed" | "clarification_needed" | "policy_blocked" | "approval_required";
+  status: "proceed" | "clarification_needed" | "policy_blocked" | "approval_required" | "data_blocked";
   clarity: ClarityResult;
   optimizedPrompt?: string;
   router?: RouterDecision;
