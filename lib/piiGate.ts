@@ -1,4 +1,4 @@
-import { DlpFlag } from "./types";
+import { DlpFlag, FlagCategory } from "./types";
 import { scanForSensitiveData, redactSensitiveData } from "./dlp";
 
 /**
@@ -6,7 +6,8 @@ import { scanForSensitiveData, redactSensitiveData } from "./dlp";
  * (including the clarity check's LLM judge) or save it.
  *
  *   block  (default) - stop the request if anything is detected
- *   redact           - replace detected values, then continue
+ *   redact           - replace emails and phone numbers, then continue; still
+ *                      stop the request for critical data (ALWAYS_BLOCK)
  *   flag             - detect and record only; text is passed through unchanged
  *
  * The mode is a server setting (CLARION_PII_MODE). Requests cannot choose it.
@@ -16,6 +17,9 @@ import { scanForSensitiveData, redactSensitiveData } from "./dlp";
  * detect names or street addresses, and can miss reworded or unusual formats.
  */
 export type PiiMode = "block" | "redact" | "flag";
+
+/** Too sensitive to mask and send on: these stop the request in redact mode too. */
+const ALWAYS_BLOCK: ReadonlySet<FlagCategory> = new Set<FlagCategory>(["ssn", "bank_account", "credit_card", "api_key", "aws_key"]);
 
 export function getPiiMode(): PiiMode {
   const value = process.env.CLARION_PII_MODE?.trim().toLowerCase();
@@ -56,7 +60,8 @@ export function applyPiiGate(prompt: string, referenceContent?: string): PiiGate
   const combined = [prompt, referenceContent ?? ""].join("\n\u0000\n").normalize("NFKC");
   const flags = scanForSensitiveData(combined, "prompt");
 
-  if (mode === "block" && flags.length > 0) return { allowed: false, mode, flags };
+  const mustBlock = mode === "block" ? flags.length > 0 : flags.some((f) => ALWAYS_BLOCK.has(f.category));
+  if (mustBlock) return { allowed: false, mode, flags };
 
   return {
     allowed: true,

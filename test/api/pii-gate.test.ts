@@ -139,6 +139,53 @@ describe("pre-model data gate", () => {
     expect(applyPiiGate("key sk-ant-api03-FAKEfake_FAKE-fake1234567890").allowed).toBe(false);
   });
 
+  const CRITICAL: [string, string][] = [
+    ["ssn", "Check the file for SSN 000-12-3456"],
+    ["bank_account", "Refund her checking account 000123456789"],
+    ["bank_account", "Account number: 0001234567, please verify"],
+    ["bank_account", "The routing number is 000000000"],
+    ["bank_account", "Wire it to IBAN GB00 TEST 0000 0000 0000 00"],
+    ["credit_card", "She paid with card 4111 1111 1111 1111"],
+    ["api_key", "key sk-ant-api03-FAKEfake_FAKE-fake1234567890"],
+    ["aws_key", "key AKIAABCDEFGHIJKLMNOP"],
+  ];
+
+  it("redact: critical data stops the request, with no model call and nothing raw saved", async () => {
+    process.env.CLARION_PII_MODE = "redact";
+    for (const [category, text] of CRITICAL) {
+      const gate = applyPiiGate(text);
+      expect(gate.allowed, text).toBe(false);
+      expect(gate.flags.map((f) => f.category), text).toContain(category);
+      expect(applyPiiGate("Summarize the attached file", text).allowed, text).toBe(false);
+    }
+    const prompt = `Draft a reply to ${EMAIL}. Her SSN is 000-12-3456 and her checking account is 000123456789.`;
+    for (const handler of [processPOST, checkPOST]) {
+      expect((await run(handler, { prompt })).status).toBe("data_blocked");
+    }
+    expect(sent).toHaveLength(0);
+    const dump = await databaseDump();
+    for (const raw of [EMAIL, "000-12-3456", "000123456789"]) expect(dump).not.toContain(raw);
+  });
+
+  it("redact: client-reported bank details are masked before saving", async () => {
+    process.env.CLARION_PII_MODE = "redact";
+    await run(reportPOST, { requestToken: "22222222-2222-4222-8222-222222222222", model: "m", tier: "haiku", prompt: "Her checking account is 000123456789", response: "Routing number 000000000", inputTokens: 1, outputTokens: 1 });
+    const dump = await databaseDump();
+    expect(dump).toContain("[REDACTED:bank_account]");
+    expect(dump).not.toContain("000123456789");
+    expect(dump).not.toContain("000000000 ");
+  });
+
+  it("ordinary wording about accounts is not treated as bank details", () => {
+    for (const text of ["Close the account after 30 days", "We opened 2500000 accounts last year", "What is a routing number?", "Order number 12345678 never arrived"]) {
+      expect(applyPiiGate(text).allowed, text).toBe(true);
+    }
+  });
+
+  it("known gap: an unlabelled account number is not detected", () => {
+    expect(applyPiiGate("Send the refund to 00012345678").allowed).toBe(true);
+  });
+
   it("known gap: names are not detected", () => {
     expect(applyPiiGate("Summarize the complaint from John Smith").allowed).toBe(true);
   });

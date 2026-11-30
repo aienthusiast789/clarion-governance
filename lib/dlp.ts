@@ -8,6 +8,12 @@ import { DlpFlag, FlagCategory } from "./types";
  * accuracy vs regex's much lower recall on unstructured PII).
  */
 const PATTERNS: { category: FlagCategory; regex: RegExp }[] = [
+  // Bank details have no distinctive shape, so a label must come before the
+  // number. Unlabelled numbers are missed. Listed first so that redaction
+  // labels them as bank details rather than as phone or card numbers.
+  { category: "bank_account", regex: /\b(?:routing|aba)(?:\s+transit)?(?:\s+(?:number|num\b|no\b\.?))?(?:\s+is)?\s*[:#=-]?\s*\d{9}\b/gi },
+  { category: "bank_account", regex: /\b(?:(?:bank|checking|savings)\s+(?:account|acct\b\.?)(?:\s+(?:number|num\b|no\b\.?))?|(?:account|acct\b\.?)\s+(?:number|num\b|no\b\.?)|(?:account|acct\b\.?)\s*#)(?:\s+is)?\s*[:#=-]?\s*\d(?:[ -]?\d){5,16}\b/gi },
+  { category: "bank_account", regex: /\bIBAN(?:\s+(?:number|no\b\.?))?(?:\s+is)?\s*[:#=-]?\s*[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b/gi },
   { category: "email", regex: /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g },
   { category: "phone", regex: /\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g },
   { category: "ssn", regex: /\b\d{3}-\d{2}-\d{4}\b/g },
@@ -17,14 +23,14 @@ const PATTERNS: { category: FlagCategory; regex: RegExp }[] = [
 ];
 
 export function scanForSensitiveData(text: string, location: "prompt" | "response"): DlpFlag[] {
-  const flags: DlpFlag[] = [];
+  const counts = new Map<FlagCategory, number>();
   for (const { category, regex } of PATTERNS) {
     const matches = text.match(regex);
     if (matches && matches.length > 0) {
-      flags.push({ category, count: matches.length, location });
+      counts.set(category, (counts.get(category) ?? 0) + matches.length);
     }
   }
-  return flags;
+  return Array.from(counts, ([category, count]) => ({ category, count, location }));
 }
 
 /**
@@ -53,4 +59,5 @@ export const FLAG_LABELS: Record<FlagCategory, string> = {
   credit_card: "Credit card number",
   api_key: "API key",
   aws_key: "AWS access key",
+  bank_account: "Bank account details",
 };

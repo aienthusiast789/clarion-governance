@@ -3,7 +3,7 @@ export type ModelTier = "haiku" | "sonnet" | "opus";
 /** Real Anthropic effort scale (low/medium/high/xhigh/max) — a second, often more impactful cost lever than model choice alone: https://platform.claude.com/docs/en/build-with-claude/effort */
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
-export type FlagCategory = "email" | "phone" | "ssn" | "credit_card" | "api_key" | "aws_key";
+export type FlagCategory = "email" | "phone" | "ssn" | "credit_card" | "api_key" | "aws_key" | "bank_account";
 
 export interface DlpFlag {
   category: FlagCategory;
